@@ -29,8 +29,23 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             maxWidth: 900
-            Words { objectName: "routinesError"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Look.toneInk("bad"); text: page.routines.error }
-            Words { objectName: "routinesEmpty"; visible: page.routines.loaded && cards.count === 0; quiet: true; text: "No routines yet." }
+            component Problem: Words { visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Look.toneInk("bad") }
+            Problem { objectName: "routinesError"; text: page.routines.error }
+            Problem { objectName: "routinesCoreProblem"; text: page.routines.coreProblem }
+            Problem { objectName: "routinesConnectionsError"; text: page.routines.connectionsError }
+            ActionButton {
+                objectName: "routinesRetry"
+                visible: page.routines.error !== "" || page.routines.connectionsError !== ""
+                text: "Try again"
+                onClicked: page.routines.retry()
+            }
+            Words {
+                objectName: "routinesEmpty"
+                visible: page.routines.loaded && cards.count === 0
+                         && page.routines.error === "" && page.routines.coreProblem === "" && page.routines.connectionsError === ""
+                quiet: true
+                text: "No routines yet."
+            }
             Repeater {
                 id: cards
                 model: page.routines.rows

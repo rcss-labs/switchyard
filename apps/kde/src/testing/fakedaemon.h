@@ -250,6 +250,7 @@ public:
     QJsonArray routineList;
     QMap<QString, QJsonArray> routineRuns; // by routine
     std::optional<QPair<int, QString>> routineFailure;
+    QString routineProblem; // of routines.problem: routines.json could not be read
 
     // boards.* (fakeboards.cpp, docs/api.md "Jira boards"). `seedBoards` adds the capability and chooses two invented
     // boards. No Jira anywhere: a send only says what was asked, and the test moves it on with `setSend`.

@@ -24,6 +24,37 @@ QString shownLines(const QString &text)
     return lines.join('\n');
 }
 QString shown(const QJsonValue &v) { return shownText(v.toString()); }
+/// Characters that take no room or show nothing: in what the owner approves they are written out, by code point.
+bool unseen(char32_t c)
+{
+    if (c == U'\n' || c == U'\t') return false;
+    const QChar::Category kind = QChar::category(c);
+    return kind == QChar::Other_Control || kind == QChar::Other_Format || kind == QChar::Separator_Line || kind == QChar::Separator_Paragraph
+           || (c >= 0xE0000 && c <= 0xE007F) || (c >= 0xE0100 && c <= 0xE01EF) || (c >= 0xFFF9 && c <= 0xFFFB);
+}
+QString revealed(const QString &text)
+{
+    QString out;
+    for (const char32_t c : text.toUcs4()) {
+        if (unseen(c)) out += QStringLiteral("\\u{%1}").arg(uint(c), 0, 16);
+        else out += QString::fromUcs4(&c, 1);
+    }
+    return out;
+}
+/// Every string of a proposal, or of what it is compared with.
+QJsonValue revealed(const QJsonValue &value)
+{
+    if (value.isString()) return revealed(value.toString());
+    if (value.isArray()) {
+        QJsonArray out;
+        for (const auto &item : value.toArray()) out << revealed(item);
+        return out;
+    }
+    if (!value.isObject()) return value;
+    QJsonObject out = value.toObject();
+    for (auto it = out.begin(); it != out.end(); ++it) it.value() = revealed(QJsonValue(it.value()));
+    return out;
+}
 QStringList strings(const QJsonValue &v)
 {
     QStringList out;
@@ -108,6 +139,13 @@ void RoutinesController::reload()
 {
     if (!m_supported) return;
     const int asked = ++m_asked;
+    // An older Core has no such method: nothing to say then.
+    m_rpc(QStringLiteral("routines.problem"), {}, [this](const RpcResult &r) {
+        const QString problem = r.ok ? shown(r.result.toObject().value("problem")) : QString();
+        if (problem == m_coreProblem) return;
+        m_coreProblem = problem;
+        emit changed();
+    });
     m_rpc(QStringLiteral("routines.list"), {}, [this, asked](const RpcResult &r) {
         if (!m_supported || asked <= m_taken) return;
         m_taken = asked;
@@ -121,6 +159,18 @@ void RoutinesController::reload()
         rebuild();
         for (const QString &id : std::as_const(m_open)) loadRuns(id);
     });
+}
+
+QString RoutinesController::connectionsError() const
+{
+    const QString why = m_deps.saved && m_deps.saved->supported() ? m_deps.saved->view().value("error").toString() : QString();
+    return why.isEmpty() ? QString() : QStringLiteral("The saved connections could not be read: ") + why;
+}
+
+void RoutinesController::retry()
+{
+    if (m_deps.saved) m_deps.saved->reload();
+    reload();
 }
 
 void RoutinesController::loadRuns(const QString &id)
@@ -203,8 +253,8 @@ QVariantList RoutinesController::approval(const QJsonObject &proposed, const QJs
             {"Connections", connections.isEmpty() ? QStringLiteral("None") : connections.join(QStringLiteral(", "))},
             {"Remote Control", !remote.isBool() ? QStringLiteral("As in Settings") : remote.toBool() ? QStringLiteral("On") : QStringLiteral("Off")}};
     };
-    const auto after = values(proposed);
-    const auto before = approved.isEmpty() ? QList<QPair<QString, QString>>() : values(approved);
+    const auto after = values(revealed(QJsonValue(proposed)).toObject());
+    const auto before = approved.isEmpty() ? QList<QPair<QString, QString>>() : values(revealed(QJsonValue(approved)).toObject());
     QVariantList out;
     for (int i = 0; i < after.size(); ++i) {
         const bool differs = !before.isEmpty() && before[i].second != after[i].second;
@@ -249,9 +299,10 @@ void RoutinesController::rebuild()
             const QJsonObject input = p.value("routine").toObject();
             proposal = {{"at", p.value("at").toString()},
                         {"heading", QStringLiteral("%1 by the agent %2. Not in use.")
-                                        .arg(approved ? QStringLiteral("A change proposed") : QStringLiteral("Proposed"), shown(p.value("by")))},
+                                        .arg(approved ? QStringLiteral("A change proposed") : QStringLiteral("Proposed"), revealed(p.value("by").toString()))},
                         // What it would reach must be named before it can be approved.
                         {"known", input.value("connections").toArray().isEmpty() || connectionsKnown()},
+                        {"why", input.value("connections").toArray().isEmpty() || connectionsKnown() ? QString() : connectionsError()},
                         {"rows", approval(input, approved ? r : QJsonObject())}};
         }
         QVariantList runs;
@@ -354,7 +405,8 @@ QVariantMap RoutinesController::draft(const QString &id) const
     const QJsonObject r = byId(id);
     const QDateTime soon = QDateTime::currentDateTime().addSecs(3600);
     QString agent = r.isEmpty() ? m_deps.defaultAgent() : r.value("agent").toString();
-    if (agent.isEmpty() || agent == QLatin1String("opencode")) agent = QStringLiteral("claude");
+    // A routine without one stays without: Core takes the default at each run.
+    if ((r.isEmpty() && agent.isEmpty()) || agent == QLatin1String("opencode")) agent = QStringLiteral("claude");
     const QJsonObject schedule = r.value("schedule").toObject(), workspace = r.value("workspace").toObject();
     const bool repeats = schedule.value("kind").toString() != QLatin1String("once");
     const QDateTime once = QDateTime::fromString(schedule.value("at").toString(), kStamp);
@@ -427,8 +479,9 @@ QVariantMap RoutinesController::input(const QVariantMap &form) const
         workspace.insert("path", text("folder"));
     }
     QVariantMap out{{"name", text("name")}, {"prompt", form.value("prompt").toString()}, {"schedule", schedule},
-                    {"agent", text("agent")}, {"workspace", workspace}, {"connections", form.value("connections").toStringList()}};
+                    {"workspace", workspace}, {"connections", form.value("connections").toStringList()}};
     if (!text("id").isEmpty()) out.insert("id", text("id"));
+    if (!text("agent").isEmpty()) out.insert("agent", text("agent"));
     if (!local(text("host"))) out.insert("host", text("host"));
     if (form.value("remoteControl").typeId() == QMetaType::Bool) out.insert("remote_control", form.value("remoteControl").toBool());
     return out;

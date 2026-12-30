@@ -60,6 +60,9 @@ void FakeDaemon::routinesChanged() { m_server.pushEvent({{"type", "routines_chan
 
 void FakeDaemon::installRoutines()
 {
+    m_server.setHandler("routines.problem", [this](const QJsonObject &) {
+        return FakeReply::ok(routineProblem.isEmpty() ? QJsonObject() : QJsonObject{{"problem", routineProblem}});
+    });
     m_server.setHandler("routines.list", [this](const QJsonObject &) { return FakeReply::ok(routineList); });
     m_server.setHandler("routines.runs", [this](const QJsonObject &p) { return FakeReply::ok(routineRuns.value(p.value("id").toString())); });
     m_server.setHandler("routines.save", [this](const QJsonObject &) {

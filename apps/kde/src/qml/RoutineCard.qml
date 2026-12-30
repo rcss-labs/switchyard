@@ -14,19 +14,23 @@ Rectangle {
     readonly property string at: row.proposal.at || ""
     property bool settled: false
     onAtChanged: hold()
+    onVisibleChanged: hold() // the wait starts when the card is seen
     Component.onCompleted: hold()
     function hold() {
         settled = false
-        settle.restart()
+        if (visible) settle.restart()
+        else settle.stop()
     }
     Timer { id: settle; interval: 1000; onTriggered: card.settled = true }
-    function takeFocus() { if (card.at !== "") reject.forceActiveFocus(Qt.TabFocusReason) }
+    // The card, not a button: a key meant for elsewhere answers nothing.
+    function takeFocus() { card.forceActiveFocus(Qt.TabFocusReason) }
 
     objectName: "routine_" + key
     implicitHeight: column.implicitHeight + Look.m * 2
     radius: Look.cardRadius
     color: Look.card
-    border.color: Look.line
+    border.color: activeFocus ? Look.focus : Look.line
+    border.width: activeFocus ? 2 : 1
     Accessible.role: Accessible.Grouping
     Accessible.name: row.name
 
@@ -114,9 +118,16 @@ Rectangle {
                         Line { objectName: "routineFact-" + card.key + "-" + fact.index; text: (fact.held.changed ? "Proposed: " : "") + (fact.held.after || "") }
                     }
                 }
+                Line { objectName: "routineWhy-" + card.key; color: Look.toneInk("bad"); text: card.row.proposal.why || "" }
                 RowLayout {
                     Layout.alignment: Qt.AlignRight
                     spacing: Look.s
+                    ActionButton {
+                        objectName: "routineRetry-" + card.key
+                        visible: !!card.row.proposal.why
+                        text: "Try again"
+                        onClicked: app.routines.retry()
+                    }
                     ActionButton {
                         id: reject
                         objectName: "routineReject-" + card.key
