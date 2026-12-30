@@ -11622,6 +11622,22 @@ void enterOnTheAgentLinkOfACardOpensTheAgent()
     QVERIFY(opener.urls.isEmpty());
 }
 
+void withoutASuggestionNoRepositoryIsChosenAndReturnSendsNothing()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QVERIFY(!s.controller.repos().isEmpty());
+    s.daemon.setSend(7, "FIX-2", {{"key", "FIX-2"}, {"title", "Rotate keys"}, {"step", "repository"}, {"state", "needs_you"}});
+    QTRY_VERIFY(shown(s, "boardChooseRepo_FIX-2"));
+    click(s, "boardChooseRepo_FIX-2");
+    QTRY_VERIFY(shown(s, "boardRepoBox"));
+    QCOMPARE(s.itemNamed("boardRepoBox")->property("editText").toString(), QString());
+    QVERIFY(!s.itemNamed("boardRepoButtonsAccept")->isEnabled());
+    press(s, Qt::Key_Return);
+    s.settle();
+    QCOMPARE(s.daemon.boardCount("boards.send"), 0);
+}
+
 void anotherRepositoryDoesNotKeepTheBaseBranchOfTheEarlierOne()
 {
     Harness s(true, false);

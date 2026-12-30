@@ -311,7 +311,8 @@ Rectangle {
         function ask(key, suggestion) {
             ticketKey = key
             reason = suggestion ? suggestion.reason || "" : ""
-            const path = suggestion && suggestion.primary ? suggestion.primary.path : app.repos.length > 0 ? app.repos[0].path : ""
+            // Without a suggestion none is filled in: Return would send the ticket to one nobody chose.
+            const path = suggestion && suggestion.primary ? suggestion.primary.path : ""
             repo.currentIndex = repo.find(path)
             repo.editText = path
             const known = app.repos.find(r => r.path === path)
