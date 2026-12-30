@@ -548,7 +548,7 @@ async fn only_the_proposal_that_was_shown_is_approved() {
     let second = propose(&mut rig, Some(&id), "Delete the old logs.").await;
     for method in ["routines.approve", "routines.reject"] {
         let (code, why) = rig.err(method, answer_to(&first)).await;
-        assert_eq!(code, i64::from(error_code::CONFLICT), "{why}");
+        assert_eq!(code, error_code::CONFLICT, "{why}");
     }
     assert_eq!(shown(&mut rig, &id).await["approved"], false);
     let approved = rig.ok("routines.approve", answer_to(&second)).await;
@@ -577,7 +577,7 @@ async fn an_agent_can_neither_approve_nor_enable_nor_save() {
         let said = from_below(&rig, method, params).await;
         assert_eq!(
             said["error"]["code"],
-            i64::from(error_code::CALLER_REFUSED),
+            error_code::CALLER_REFUSED,
             "{method}: {said}"
         );
     }
