@@ -1021,6 +1021,8 @@ pub struct Settings {
     pub slack_trigger_emoji: String,
     /// `https://yumdrake.example.com`: the server of both Yumdrake logins. Empty: none.
     pub yumdrake_url: String,
+    /// The Jira boards shown on the page "Jira boards". Empty: no page.
+    pub jira_boards: Vec<crate::boards::JiraBoardChoice>,
     pub enabled_sources: Vec<SourceKind>,
     pub default_agent: AgentKind,
     pub scratch_root: String,
@@ -1165,6 +1167,7 @@ impl Default for Settings {
             jira_jql: "assignee = currentUser() AND statusCategory != Done".into(),
             slack_trigger_emoji: "robot_face".into(),
             yumdrake_url: String::new(),
+            jira_boards: Vec::new(),
             enabled_sources: Vec::new(),
             default_agent: AgentKind::Claude,
             scratch_root: "~/switchyard/scratch".into(),
