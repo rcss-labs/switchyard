@@ -196,14 +196,15 @@ import FakeCoreKit
         // Not before it was on screen for a moment.
         await store.routines.approve(shownRow)
         #expect(server.state.routines.called("routines.approve").isEmpty)
-        await store.routines.holdProposal(shownRow.id, at: at)
+        await store.routines.holdProposal(shownRow)
         // It changed meanwhile: the old one is refused and the new one shown.
         server.state.routines.change(shownRow.id) { $0.proposal?.at = "2026-12-30T11:00:00.000000007Z"; $0.proposal?.routine.prompt = "Something else" }
         await store.routines.approve(shownRow)
         #expect(server.state.routines.called("routines.approve").last == ["id": .string(shownRow.id), "at": .string(at)])
         let anew = try routine(store, "Disk space")
         #expect(anew.proposal?.routine.prompt == "Something else" && store.routines.problem(of: shownRow.id) != nil)
-        #expect(!store.routines.isArmed(anew.id, at: anew.proposal!.at))
+        #expect(!store.routines.isArmed(anew))
+        await store.routines.holdProposal(anew)
         await store.routines.reject(anew)
         #expect(server.state.routines.called("routines.reject").last == ["id": .string(anew.id), "at": "2026-12-30T11:00:00.000000007Z"])
     }
@@ -234,5 +235,112 @@ import FakeCoreKit
         store.routines.focus = nil
         store.openFromNotice(kind: kind, sessionId: "gone")
         #expect(store.routines.focus == "rt-disk")
+    }
+
+    // MARK: Faults found by review
+
+    @Test func editingARoutineWithoutAnAgentKeepsNone() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        let id = try routine(store, "Nightly check").id
+        server.state.routines.change(id) { $0.agent = nil }
+        await store.routines.load()
+        store.routines.edit(try routine(store, "Nightly check"))
+        let editor = try #require(store.routines.editor)
+        #expect(editor.draft.agent == nil)
+        await store.routines.save(editor)
+        let sent = try #require(server.state.routines.called("routines.save").last?["routine"])
+        #expect(sent["agent"] == nil && sent["name"]?.stringValue == "Nightly check")
+    }
+
+    @Test func aProposalShowsWhatCannotBeSeen() throws {
+        let hidden = "\u{3164}\u{115F}\u{1160}\u{FFA0}\u{34F}\u{FE00}\u{FE0E}ok\u{E0041}\u{E007F}\u{200B}\u{2060}\u{FEFF}\u{AD}\u{2028}\u{180E}\u{FFF9}\u{E0100}\u{7}\n\tnext"
+        let input = RoutineInput(name: "a\u{200D}b", prompt: hidden, schedule: RoutineSchedule(kind: "once", at: "2027-01-04T09:00"),
+                                 workspace: RoutineWorkspace(kind: "folder", path: "/tmp/a\u{200C}"))
+        let rows = RoutineWords.approval(of: input, approved: nil, names: { $0 })
+        let shown = try #require(rows.first { $0.label == "Prompt" }).after
+        #expect(shown == "\\u{3164}\\u{115f}\\u{1160}\\u{ffa0}\\u{34f}\\u{fe00}\\u{fe0e}ok\\u{e0041}\\u{e007f}\\u{200b}\\u{2060}\\u{feff}\\u{ad}\\u{2028}\\u{180e}\\u{fff9}\\u{e0100}\\u{7}\n\tnext")
+        #expect(rows.first { $0.label == "Name" }?.after == "a\\u{200d}b")
+        #expect(rows.first { $0.label == "Where" }?.after.contains("/tmp/a\\u{200c}") == true)
+    }
+
+    @Test func noRoutinesIsSaidOnlyAfterAGoodRead() async throws {
+        let (server, store) = try await loaded { $0.enableRoutines(); $0.routines.fail("The book is locked.") }
+        defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.routines.error != nil })
+        #expect(!store.routines.saysNone)
+        server.state.routines.fail(nil)
+        for id in ["rt-nightly", "rt-disk", "rt-report"] { try await store.client.changeRoutine("delete", ["id": .string(id)]) }
+        await store.routines.load()
+        #expect(store.routines.saysNone)
+        server.state.routines.fail("The book is locked.")
+        await store.routines.load()
+        #expect(!store.routines.saysNone)
+    }
+
+    @Test func whyApproveIsOffIsSaidWhenTheConnectionsCannotBeRead() async throws {
+        let (server, store) = try await loaded { $0.enableRoutines(); $0.servers.failSaved("The list is locked.") }
+        defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.routines.supported && !store.routines.list.isEmpty })
+        await store.servers.load(ServersModel.savedOwner)
+        store.routines.hold = .zero
+        let proposed = try routine(store, "Disk space")
+        await store.routines.holdProposal(proposed)
+        #expect(!store.routines.canApprove(proposed))
+        #expect(store.routines.connectionsProblem == "The list is locked.")
+        server.state.servers.failSaved(nil)
+        await store.routines.loadConnections()
+        // The names are new on screen: they are read before "Approve" is live.
+        #expect(store.routines.connectionsProblem == nil && !store.routines.canApprove(proposed))
+        await store.routines.holdProposal(proposed)
+        #expect(store.routines.canApprove(proposed))
+    }
+
+    @Test func aRoutinesFileThatCannotBeReadIsSaid() async throws {
+        let words = "Could not read /tmp/sy/routines.json."
+        let (server, store) = try await loaded { $0.enableRoutines(); $0.routines.say(problem: words) }
+        defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.routines.coreProblem == words })
+        #expect(!store.routines.saysNone)
+        server.state.routines.forgetProblemMethod()
+        await store.routines.load()
+        #expect(store.routines.coreProblem == nil && store.routines.error == nil && !store.routines.list.isEmpty)
+    }
+
+    @Test func aOnceHasNoSecondsAndAUsedOneCanBeRenamed() throws {
+        let minute = try #require(Calendar.current.dateInterval(of: .minute, for: Date())).start
+        var draft = RoutineDraft(agent: .claude)
+        draft.name = "n"; draft.prompt = "p"; draft.repeats = false
+        // Later in the present minute is sent as this minute, which has passed.
+        draft.once = minute.addingTimeInterval(40)
+        #expect(draft.problem(now: minute.addingTimeInterval(10)) == "That time has passed.")
+        var used = RoutineDraft(RoutineInput(id: "a", name: "n", prompt: "p", schedule: RoutineSchedule(kind: "once", at: "2020-01-04T09:00"),
+                                             workspace: RoutineWorkspace(kind: "own")))
+        used.name = "renamed"; used.prompt = "other"
+        #expect(used.problem(now: Date()) == nil)
+        used.once = used.once.addingTimeInterval(60)
+        #expect(used.problem(now: Date()) == "That time has passed.")
+    }
+
+    @Test func theHoldCoversWhatIsOnScreen() async throws {
+        let (server, store) = try await loaded { $0.enableRoutines() }
+        defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.routines.supported && !store.routines.list.isEmpty })
+        store.routines.hold = .zero
+        // Shown with "a connection" where the names are not yet read.
+        let report = try routine(store, "Weekly report")
+        await store.routines.holdProposal(report)
+        #expect(store.routines.isArmed(report))
+        await store.servers.load(ServersModel.savedOwner)
+        #expect(!store.routines.isArmed(report))
+        await store.routines.approve(report)
+        await store.routines.reject(report)
+        #expect(server.state.routines.called("routines.approve").isEmpty && server.state.routines.called("routines.reject").isEmpty)
+        // A proposal above goes: the buttons move under the pointer.
+        await store.routines.holdProposal(report)
+        #expect(store.routines.canApprove(report))
+        server.state.routines.change("rt-disk") { $0.proposal = nil }
+        await store.routines.load()
+        #expect(!store.routines.isArmed(report))
     }
 }

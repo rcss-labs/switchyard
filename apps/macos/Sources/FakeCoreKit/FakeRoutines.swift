@@ -9,8 +9,18 @@ public final class FakeRoutines: @unchecked Sendable {
     private var runs: [String: [RoutineRun]] = [:]
     private var calls: [(method: String, params: JSONValue)] = []
     private var made = 0
+    private var broken: String?
+    private var file: String?
+    private var older = false
 
     public init() {}
+
+    /// `routines.list` fails with these words; nil: it works again.
+    public func fail(_ words: String?) { lock.withLock { broken = words } }
+    /// What `routines.problem` says.
+    public func say(problem: String?) { lock.withLock { file = problem } }
+    /// A Core from before `routines.problem`.
+    public func forgetProblemMethod() { lock.withLock { older = true } }
 
     var offered: Bool { lock.withLock { isOffered } }
     public func called(_ method: String) -> [JSONValue] { lock.withLock { calls.filter { $0.method == method }.map(\.params) } }
@@ -26,7 +36,11 @@ public final class FakeRoutines: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard isOffered else { throw RPCFailure(-32601, "unknown method \(method)") }
         let id = params["id"]?.stringValue ?? ""
-        if method == "routines.list" { return try JSONValue(encoding: list) }
+        if method == "routines.list" {
+            if let broken { throw RPCFailure(-32603, broken) }
+            return try JSONValue(encoding: list)
+        }
+        if method == "routines.problem" && !older { return file.map { ["problem": .string($0)] } ?? [:] }
         if method == "routines.runs" { return try JSONValue(encoding: runs[id] ?? []) }
         calls.append((method, params))
         func index() throws -> Int {

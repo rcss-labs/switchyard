@@ -175,9 +175,22 @@ public enum RoutineWords {
         }
     }
 
-    /// Text with line breaks, each line shown as it is.
+    /// What the owner reads before a yes, and what an agent said: whatever cannot be seen is written out as
+    /// `\u{…}`. Line breaks and tabs stay.
     public static func lines(_ text: String) -> String {
-        text.components(separatedBy: "\n").map(CopyText.visible).joined(separator: "\n")
+        var out = ""
+        for scalar in text.unicodeScalars {
+            let category = scalar.properties.generalCategory
+            let unseen = [.control, .format, .lineSeparator, .paragraphSeparator].contains(category)
+                // Tags and the further variation selectors can carry a text of their own.
+                || (0xE0000...0xE007F).contains(scalar.value) || (0xE0100...0xE01EF).contains(scalar.value)
+                || (0xFE00...0xFE0E).contains(scalar.value)
+                // Letters and a joiner that are drawn as nothing.
+                || [0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0].contains(scalar.value)
+            if unseen && scalar != "\n" && scalar != "\t" { out += "\\u{\(String(scalar.value, radix: 16))}" }
+            else { out.unicodeScalars.append(scalar) }
+        }
+        return out
     }
 
     public struct Row: Equatable, Sendable, Identifiable {
@@ -196,7 +209,7 @@ public enum RoutineWords {
                         ("Agent", input.agent.map { AgentKind(rawValue: $0)?.label ?? CopyText.visible($0) } ?? "The default agent"),
                         ("Where", place(input)), ("Connections", connections.isEmpty ? "None" : connections)]
             rows.append(("Remote Control", input.remoteControl.map { $0 ? "On" : "Off" } ?? "As in Settings"))
-            return rows
+            return rows.map { ($0.0, lines($0.1)) }
         }
         let old = approved.map { Dictionary(uniqueKeysWithValues: values($0)) }
         return values(proposed).map { label, after in
@@ -227,7 +240,10 @@ public struct RoutineDraft: Equatable, Sendable {
     /// "09:00", each.
     public var times = ["09:00"]
     public var once: Date
-    public var agent: AgentKind
+    /// nil: the default agent of the time of each run.
+    public var agent: AgentKind?
+    /// The time of a `once` as it was saved: left as it is, it may have passed.
+    private var savedOnce: String?
     public var host = localHostName
     public var place = Place.own
     public var repoPath = ""
@@ -242,13 +258,15 @@ public struct RoutineDraft: Equatable, Sendable {
     }
 
     public init(_ input: RoutineInput, now: Date = Date()) {
-        self.init(agent: input.agent.flatMap(AgentKind.init(rawValue:)) ?? .claude, now: now)
+        self.init(agent: .claude, now: now)
+        agent = input.agent.flatMap(AgentKind.init(rawValue:))
         id = input.id; name = input.name; prompt = input.prompt
         repeats = input.schedule.kind != "once"
         if repeats {
             weekdays = Set(input.schedule.days ?? []); times = input.schedule.times ?? []
         } else if let date = input.schedule.at.flatMap(Self.stamp.date(from:)) {
             once = date
+            savedOnce = input.schedule.at
         }
         host = input.host ?? localHostName
         place = Place(rawValue: input.workspace.kind) ?? .own
@@ -292,8 +310,9 @@ public struct RoutineDraft: Equatable, Sendable {
         if repeats {
             if weekdays.isEmpty { return "Choose at least one day." }
             if times.isEmpty { return "Add at least one time." }
-        } else if once <= now {
-            return "That time has passed."
+        } else {
+            let sent = Self.stamp.string(from: once)
+            if sent != savedOnce, let minute = Self.stamp.date(from: sent), minute <= now { return "That time has passed." }
         }
         if place == .worktree && repoPath.isEmpty { return "Choose a repository." }
         if place == .folder && folder.isEmpty { return "Choose a folder." }
@@ -310,13 +329,19 @@ public struct RoutineDraft: Equatable, Sendable {
         case .folder: RoutineWorkspace(kind: "folder", path: folder)
         case .own: RoutineWorkspace(kind: "own")
         }
-        return RoutineInput(id: id, name: name.trimmingCharacters(in: .whitespaces), prompt: prompt, schedule: schedule, agent: agent.rawValue,
+        return RoutineInput(id: id, name: name.trimmingCharacters(in: .whitespaces), prompt: prompt, schedule: schedule, agent: agent?.rawValue,
                             host: host == localHostName ? nil : host, workspace: workspace, connections: connections, remoteControl: remoteControl)
     }
 }
 
 extension CoreClient {
     public func routines() async throws -> [Routine] { try await call("routines.list", params: [:]) }
+
+    public func routinesProblem() async throws -> String? {
+        struct Answer: Decodable, Sendable { let problem: String? }
+        let answer: Answer = try await call("routines.problem", params: [:])
+        return answer.problem
+    }
 
     public func routineRuns(_ id: String) async throws -> [RoutineRun] { try await call("routines.runs", params: ["id": .string(id)]) }
 
@@ -344,6 +369,14 @@ public final class RoutinesModel {
     public internal(set) var supported = false
     public private(set) var list: [Routine] = []
     public private(set) var error: String?
+    /// Core's sentence about a file of routines it could not read.
+    public private(set) var coreProblem: String?
+    /// The last read of the list was good.
+    private var read = false
+    /// "No routines yet" is true only then.
+    public var saysNone: Bool { read && coreProblem == nil && list.isEmpty }
+    /// Why the saved connections are not known, which keeps "Approve" off.
+    public var connectionsProblem: String? { connectionsKnown ? nil : store?.servers.error(of: ServersModel.savedOwner) }
     private var runsById: [String: [RoutineRun]] = [:]
     /// The routines whose runs are on screen.
     public private(set) var opened: Set<String> = []
@@ -365,7 +398,7 @@ public final class RoutinesModel {
     public func runs(of id: String) -> [RoutineRun] { runsById[id] ?? [] }
     public func problem(of id: String) -> String? { problems[id] }
     public func isBusy(_ id: String) -> Bool { busy.contains(id) }
-    public func isArmed(_ id: String, at: String) -> Bool { armed[id] == at }
+    public func isArmed(_ routine: Routine) -> Bool { routine.proposal != nil && armed[routine.id] == onScreen(routine) }
     public var proposalCount: Int { list.filter { $0.proposal != nil }.count }
 
     /// The approved routines that use a saved connection, by name.
@@ -389,13 +422,15 @@ public final class RoutinesModel {
         let number = asked
         do {
             let new = try await store.client.routines()
+            // A Core from before this question has nothing to say.
+            let problem = try? await store.client.routinesProblem()
             guard number > taken else { return }
             taken = number
-            list = new; error = nil
+            list = new; error = nil; read = true; coreProblem = problem
             opened.formIntersection(new.map(\.id))
             findProposal()
         } catch {
-            if number > taken { self.error = Self.words(of: error) }
+            if number > taken { self.error = Self.words(of: error); read = false }
         }
         for id in opened { await loadRuns(id) }
     }
@@ -414,6 +449,8 @@ public final class RoutinesModel {
         focus = (proposed.first { $0.proposal?.by == name } ?? proposed[0]).id
         self.proposer = nil
     }
+
+    public func loadConnections() async { await store?.servers.load(ServersModel.savedOwner) }
 
     public func showRuns(_ id: String, _ on: Bool) {
         if on { opened.insert(id); Task { await loadRuns(id) } } else { opened.remove(id) }
@@ -457,18 +494,28 @@ public final class RoutinesModel {
 
     // MARK: A proposal
 
-    /// The row shows the proposal of this time: "Approve" is off for a moment, so that a click meant for what was
-    /// there before does not approve it.
-    public func holdProposal(_ id: String, at: String) async {
-        shownProposals[id] = at
+    /// Everything a click on the buttons of a proposal answers for: its time, the rows as they read now, and the
+    /// proposals above it, which move the buttons when one comes or goes.
+    public func onScreen(_ routine: Routine) -> String {
+        guard let proposal = routine.proposal else { return "" }
+        let rows = RoutineWords.approval(of: proposal.routine, approved: routine.approved ? routine.input : nil, names: connectionWords)
+        let above = list.prefix { $0.id != routine.id }.filter { $0.proposal != nil }.map(\.id)
+        return ([proposal.at] + above + rows.flatMap { [$0.label, $0.before ?? "", $0.after] }).joined(separator: "\u{0}")
+    }
+
+    /// The row shows a proposal: "Approve" and "Reject" are off for a moment, so that a click meant for what was
+    /// there before does not answer it.
+    public func holdProposal(_ routine: Routine) async {
+        let id = routine.id, shown = onScreen(routine)
+        shownProposals[id] = shown
         armed[id] = nil
         do { try await Task.sleep(for: hold) } catch { return }
-        if shownProposals[id] == at { armed[id] = at }
+        if shownProposals[id] == shown { armed[id] = shown }
     }
 
     /// Shown long enough, and what it would reach can be named.
     public func canApprove(_ routine: Routine) -> Bool {
-        guard let proposal = routine.proposal, isArmed(routine.id, at: proposal.at) else { return false }
+        guard let proposal = routine.proposal, isArmed(routine) else { return false }
         return proposal.routine.connections.isEmpty || connectionsKnown
     }
 
@@ -479,7 +526,7 @@ public final class RoutinesModel {
     }
 
     public func reject(_ routine: Routine) async {
-        guard let at = routine.proposal?.at else { return }
+        guard let at = routine.proposal?.at, isArmed(routine) else { return }
         await change(routine.id, "reject", ["id": .string(routine.id), "at": .string(at)])
     }
 
