@@ -218,6 +218,66 @@ private slots:
         QCOMPARE(e.env.server.countOf("servers.save"), 0);
     }
 
+    void aRoutineWithoutAnAgentStaysWithoutOne()
+    {
+        Env e([](FakeDaemon &d) {
+            QJsonObject first = d.routineList.at(0).toObject();
+            first.remove("agent");
+            d.routineList.replace(0, first);
+        });
+        const QVariantMap form = e.routines->draft("r1");
+        QCOMPARE(form.value("agent").toString(), QString());
+        QVERIFY(!json(e.routines->input(form)).contains("agent"));
+    }
+
+    void whatCannotBeSeenIsShownInAProposal()
+    {
+        const auto hidden = [] {
+            const char32_t points[] = {U'o', U'k', 0xE0041, 0xE007F, 0x200B, 0x2028, 0x00AD, 0xE0100, U'\n', 0x1F600};
+            return QString::fromUcs4(points, std::size(points));
+        };
+        Env e([&](FakeDaemon &d) {
+            QJsonObject second = d.routineList.at(1).toObject();
+            QJsonObject proposal = second.value("proposal").toObject(), input = proposal.value("routine").toObject();
+            input.insert("prompt", hidden());
+            proposal.insert("routine", input);
+            second.insert("proposal", proposal);
+            d.routineList.replace(1, second);
+        });
+        const char32_t face = 0x1F600;
+        for (const QVariant &line : e.row("r2").value("proposal").toMap().value("rows").toList())
+            if (line.toMap().value("label") == "Prompt")
+                QCOMPARE(line.toMap().value("after").toString(),
+                         QString("ok\\u{e0041}\\u{e007f}\\u{200b}\\u{2028}\\u{ad}\\u{e0100}\n") + QString::fromUcs4(&face, 1));
+    }
+
+    void savedConnectionsThatCannotBeReadSayWhyNothingCanBeApproved()
+    {
+        CoreEnv env([](FakeDaemon &d) { d.seedRoutines(); });
+        env.server.setHandler("saved_servers.list", [](const QJsonObject &) { return FakeReply::error(-32000, "The book is broken."); });
+        QVERIFY(env.connected());
+        RoutinesController *routines = env.controller.routines();
+        QTRY_COMPARE(routines->rows()->rowCount(), 2);
+        const auto why = [&] { return routines->rows()->at(routines->rows()->rowOf("r1")).value("proposal").toMap().value("why").toString(); };
+        QTRY_COMPARE(why(), QString("The saved connections could not be read: The book is broken."));
+        QCOMPARE(routines->property("connectionsError").toString(), why());
+        env.server.setHandler("saved_servers.list", [](const QJsonObject &) { return FakeReply::ok(QJsonObject{{"servers", QJsonArray()}}); });
+        QVERIFY(QMetaObject::invokeMethod(routines, "retry"));
+        QTRY_COMPARE(why(), QString());
+        QCOMPARE(routines->property("connectionsError").toString(), QString());
+    }
+
+    void whatCoreCouldNotReadIsSaid()
+    {
+        Env e([](FakeDaemon &d) { d.routineProblem = "routines.json could not be read."; });
+        QTRY_COMPARE(e.routines->property("coreProblem").toString(), QString("routines.json could not be read."));
+        // An older Core has no such method.
+        e.env.server.removeHandler("routines.problem");
+        e.env.daemon.routinesChanged();
+        QTRY_COMPARE(e.routines->property("coreProblem").toString(), QString());
+        QCOMPARE(e.routines->error(), QString());
+    }
+
     void anAgentOfARoutineCarriesItsName()
     {
         const auto s = Session::fromJson({{"id", "s9"}, {"routine", QJsonObject{{"id", "r1"}, {"name", "Morning report"}, {"run_id", "n2"}}}});

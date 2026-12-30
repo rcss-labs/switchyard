@@ -20,6 +20,10 @@ class RoutinesController : public QObject {
     Q_PROPERTY(sy::PlanRows *rows READ rows CONSTANT)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(bool loaded READ loaded NOTIFY changed)
+    /// Why the saved connections could not be read; empty when they could.
+    Q_PROPERTY(QString connectionsError READ connectionsError NOTIFY changed)
+    /// What Core could not read of its routines (`routines.problem`).
+    Q_PROPERTY(QString coreProblem READ coreProblem NOTIFY changed)
     /// How many proposals wait for a yes or a no.
     Q_PROPERTY(int proposals READ proposals NOTIFY changed)
     /// The routine a notice led to; empty otherwise.
@@ -39,6 +43,10 @@ public:
     QString error() const { return m_error; }
     bool loaded() const { return m_loaded; }
     int proposals() const;
+    QString connectionsError() const;
+    QString coreProblem() const { return m_coreProblem; }
+    /// Reads the routines and the saved connections again.
+    Q_INVOKABLE void retry();
     QString focused() const { return m_focused; }
 
     void reload();
@@ -98,7 +106,7 @@ private:
     Deps m_deps;
     bool m_supported = false, m_loaded = false;
     int m_asked = 0, m_taken = 0, m_saves = 0;
-    QString m_error, m_wanted, m_focused;
+    QString m_error, m_wanted, m_focused, m_coreProblem;
     QJsonArray m_list;
     QHash<QString, QJsonArray> m_runs; // by routine
     QSet<QString> m_open, m_busy;

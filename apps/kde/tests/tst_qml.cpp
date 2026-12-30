@@ -662,7 +662,65 @@ private slots:
         Q_EMIT s.window->lastNotification()->defaultAction()->activated();
         QTRY_COMPARE(s.controller.section(), QString("routines"));
         QVERIFY(s.controller.selectedAgentId().isEmpty());
-        QTRY_VERIFY(s.itemNamed("routineReject-r2") && s.itemNamed("routineReject-r2")->hasActiveFocus());
+        // On the card, not on a button: a stray Space answers nothing.
+        QTRY_VERIFY(s.itemNamed("routine_r2") && s.itemNamed("routine_r2")->hasActiveFocus());
+        s.settle(1300);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Space);
+        s.settle(300);
+        QCOMPARE(s.server.countOf("routines.reject") + s.server.countOf("routines.approve"), 0);
+        // "Approve" waits from when the card is seen, not from when it was made.
+        s.openInbox();
+        s.settle(1300);
+        QMetaObject::invokeMethod(s.mainView(), "openRoutines");
+        QTRY_VERIFY(shown(s, "routineApprove-r2"));
+        QVERIFY(!s.itemNamed("routineApprove-r2")->isEnabled());
+        QTRY_VERIFY(s.itemNamed("routineApprove-r2")->isEnabled());
+    }
+
+    // The repository of the form is the one the owner chose, whatever happens to the list.
+    void theRoutineFormKeepsTheRepositoryChosen()
+    {
+        Harness s(true, false);
+        s.daemon.seedRoutines();
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "routinesRow"));
+        click(s, "routinesRow");
+        click(s, "routineNew");
+        QTRY_VERIFY(isOpen(s, "routineForm"));
+        auto *form = serverDialog(s, "routineForm");
+        const auto held = [form](const char *key) { return form->property("held").toMap().value(key).toString(); };
+        write(s, "routineFormName", "Nightly");
+        write(s, "routineFormPrompt", "Look at the logs.");
+        QVERIFY(press(s, "routinePlace-worktree"));
+        auto *repo = s.itemNamed("routineRepo");
+        const QString first = repo->property("model").toStringList().value(0);
+        QVERIFY(!first.isEmpty());
+        QVERIFY(QMetaObject::invokeMethod(repo, "activated", Q_ARG(int, 0)));
+        QCOMPARE(held("repoPath"), first);
+        QCOMPARE(repo->property("editText").toString(), first);
+        QCOMPARE(wordsOf(s, "routineFormProblem"), QString());
+
+        const int before = int(repo->property("model").toStringList().size());
+        s.controller.call("repos.save", {{"repo", QVariantMap{{"path", "/a/added"}, {"default_base_branch", "main"}, {"default_agent", "claude"}}}}, {});
+        QTRY_COMPARE(repo->property("model").toStringList().size(), before + 1);
+        s.settle(200);
+        QCOMPARE(held("repoPath"), first);
+        QCOMPARE(repo->property("editText").toString(), first);
+        closed(s, "routineForm");
+
+        // A routine without an agent says so and keeps none.
+        QJsonObject one = s.daemon.routineList.at(0).toObject();
+        one.remove("agent");
+        s.daemon.routineList.replace(0, one);
+        s.daemon.routinesChanged();
+        s.settle(400);
+        QVERIFY(press(s, "routineEdit-r1"));
+        QTRY_VERIFY(isOpen(s, "routineForm"));
+        QCOMPARE(s.itemNamed("routineAgent")->property("displayText").toString(), QString("The default agent"));
+        QCOMPARE(held("agent"), QString());
+        closed(s, "routineForm");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
     void everyQmlFileCompiles()

@@ -10,9 +10,10 @@ SyDialog {
     property bool busy: false
     property int pending: 0
     readonly property var days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-    readonly property var kinds: (app.agentKinds || []).filter(k => k.wire !== "opencode" || k.wire === held.agent)
+    readonly property var kinds: [{ wire: "", name: "The default agent" }].concat((app.agentKinds || []).filter(k => k.wire !== "opencode" || k.wire === held.agent))
     readonly property var hostChoices: app.hostNames.concat(held.host && app.hostNames.indexOf(held.host) < 0 ? [held.host] : [])
-    readonly property var kind: app.kindByWire[held.agent] || ({ name: held.agent || "", abilities: {} })
+    readonly property string agentWire: held.agent || app.settings.default_agent || "claude"
+    readonly property var kind: app.kindByWire[agentWire] || ({ name: agentWire, abilities: {} })
     readonly property bool canRemote: kind.abilities.remote_control === true
     readonly property bool remote: (held.host || "local") !== "local"
     readonly property var choices: app.connections.revision >= 0 && app.routines.loaded ? app.routines.choices(held.connections || [], remote) : []
@@ -38,7 +39,7 @@ SyDialog {
         prompt.text = draft.prompt
         date.text = draft.date
         time.text = draft.time
-        repo.editText = draft.repoPath
+        repo.show(draft.repoPath)
         base.text = draft.baseBranch
         folder.text = draft.folder
         agent.currentIndex = Math.max(0, kinds.findIndex(k => k.wire === draft.agent))
@@ -166,6 +167,8 @@ SyDialog {
             Layout.fillWidth: true
             Accessible.name: "Agent"
             model: form.kinds.map(k => k.name)
+            // A list that is replaced starts at its first entry again.
+            onModelChanged: currentIndex = Math.max(0, form.kinds.findIndex(k => k.wire === form.held.agent))
             onActivated: (index) => form.put("agent", form.kinds[index].wire)
         }
     }
@@ -186,9 +189,23 @@ SyDialog {
                 Layout.fillWidth: true
                 Accessible.name: "Repo"
                 model: app.repos.map(r => r.path)
-                onEditTextChanged: if (form.opened) form.put("repoPath", editText)
+                // Only the owner changes it: a change of the list must not put another repository in its place.
+                function show(path) {
+                    currentIndex = model.indexOf(path)
+                    editText = path || ""
+                }
+                onModelChanged: show(form.held.repoPath)
+                onActivated: (index) => {
+                    const path = textAt(index)
+                    editText = path
+                    form.put("repoPath", path)
+                }
+                Connections {
+                    target: repo.contentItem
+                    function onTextEdited() { form.put("repoPath", repo.contentItem.text) }
+                }
             }
-            FolderButton { what: "repository"; onChosen: (path) => { repo.editText = path; form.put("repoPath", path) } }
+            FolderButton { what: "repository"; onChosen: (path) => { repo.show(path); form.put("repoPath", path) } }
         }
         EntryField {
             id: base
@@ -217,6 +234,7 @@ SyDialog {
             Layout.fillWidth: true
             Accessible.name: "Host"
             model: form.hostChoices.map(h => app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h)
+            onModelChanged: currentIndex = Math.max(0, form.hostChoices.indexOf(form.held.host))
             onActivated: (index) => form.put("host", form.hostChoices[index])
         }
     }

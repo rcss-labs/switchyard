@@ -250,6 +250,7 @@ public:
     QJsonArray routineList;
     QMap<QString, QJsonArray> routineRuns; // by routine
     std::optional<QPair<int, QString>> routineFailure;
+    QString routineProblem; // of routines.problem: routines.json could not be read
 
     // calendar.* and hold.* (fakecalendar.cpp, docs/api.md "Calendar and held notifications"), answered from the
     // fixtures of crates/proto. `seedCalendar` adds the capabilities. Nothing here goes to Google.
