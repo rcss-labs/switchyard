@@ -636,6 +636,7 @@ private slots:
         QTRY_VERIFY(shown(s, "routinesRow"));
         click(s, "routinesRow");
         QTRY_VERIFY(shown(s, "routine_r2"));
+        s.shot(schemeName() + "-routines");
         QVERIFY(!shown(s, "routineOn-r2") && !shown(s, "routineRunNow-r2"));
         QCOMPARE(wordsOf(s, "routineStatus-r2"), QString("Proposed. It does not run until you approve it."));
         // An agent's words are never markup.
@@ -660,6 +661,7 @@ private slots:
         write(s, "routineFormName", "Nightly");
         write(s, "routineFormPrompt", "Look at the logs.");
         QCOMPARE(wordsOf(s, "routineFormProblem"), QString());
+        s.shot(schemeName() + "-routines-form");
         QVERIFY(press(s, "routineFormButtonsAccept"));
         QTRY_COMPARE(s.server.countOf("routines.save"), 1);
         QTRY_VERIFY(!isOpen(s, "routineForm"));
