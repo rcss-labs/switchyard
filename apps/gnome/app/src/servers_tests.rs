@@ -934,6 +934,7 @@ fn route(page: &Page, id: &str) -> String {
 }
 
 fn a_database_row_shows_reads_only() {
+    let before = chrono::Local::now();
     let page = databases(1000, |data| {
         let list = list_of(data);
         let mut direct = list.servers[1].clone();
@@ -954,15 +955,13 @@ fn a_database_row_shows_reads_only() {
         list.servers.push(direct);
     });
     let orders = row(&page, "d1");
-    let at = chrono::Local::now().format("%H:%M").to_string();
-    for said in [
-        "orders",
-        "Postgres",
-        "agent_ro@orders.internal / shop",
-        &format!("Reads only \u{b7} {at}"),
-    ] {
+    for said in ["orders", "Postgres", "agent_ro@orders.internal / shop"] {
         assert!(orders.contains(said), "{said}: {orders}");
     }
+    // The minute may turn between the check and the look at the row.
+    let read = [before, chrono::Local::now()]
+        .map(|at| orders.contains(&format!("Reads only \u{b7} {}", at.format("%H:%M"))));
+    assert!(read.contains(&true), "{orders}");
     assert_eq!(route(&page, "d1"), "through db1 \u{b7} 30 s, 500 rows");
     assert_eq!(route(&page, "d3"), "30 s, 500 rows");
     assert!(row(&page, "d3").contains("agent_ro@orders.internal, port 6432"));
