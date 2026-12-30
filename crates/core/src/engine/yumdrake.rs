@@ -71,6 +71,8 @@ impl Engine {
     /// settings are read once, for a whole list.
     pub(super) fn listed(&self) -> impl Fn(&SourceItem) -> bool + '_ {
         let settings = self.settings();
+        // What only a board put in the store is not the Inbox's, also with an agent.
+        let of_a_board = self.store.board_items().unwrap_or_default();
         // Without the source, or for another login, nothing could settle a run.
         let login = yumdrake_url(&settings)
             .zip(self.yumdrake_user())
@@ -78,6 +80,7 @@ impl Engine {
         let on = settings.enabled_sources.contains(&SourceKind::Aws);
         let aws = on.then(|| self.aws_listable(&settings));
         move |item| match item.source {
+            _ if of_a_board.contains(&item.id) => false,
             _ if item.session_id.is_some() => true,
             // Of Slack, only what the owner marked.
             SourceKind::Slack => item.status == "reacted",

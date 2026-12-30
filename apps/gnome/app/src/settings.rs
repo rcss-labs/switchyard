@@ -2,6 +2,7 @@
 //! Hosts, Finish defaults and Obsidian export. Every page reads and writes through Core's API.
 
 use crate::aws_card::AwsCard;
+use crate::boards_setting::BoardsSetting;
 use crate::calendar_card::CalendarCard;
 use crate::connectors::{field_box, field_entry, jql_test, plain, show_button, CardView};
 use crate::ctx::{on_main, signature, Ctx, SettingsPage};
@@ -69,6 +70,8 @@ pub struct SettingsView {
 struct SourcesLive {
     switches: Vec<(SourceKind, adw::SwitchRow)>,
     jql: adw::EntryRow,
+    /// Only for a Core with Jira boards.
+    boards: Option<Rc<BoardsSetting>>,
     /// What "Test" found.
     found: adw::PreferencesRow,
     /// Whose failed runs; only for a Core that has the setting.
@@ -113,6 +116,12 @@ impl SourcesLive {
         if base.jira_jql != now.jira_jql && self.jql.text() == base.jira_jql {
             self.jql.set_text(&now.jira_jql);
             base.jira_jql = now.jira_jql.clone();
+        }
+        if let Some(boards) = &self.boards {
+            if base.jira_boards != now.jira_boards && boards.chosen() == base.jira_boards {
+                boards.set(&now.jira_boards);
+                base.jira_boards = now.jira_boards.clone();
+            }
         }
     }
 }
@@ -432,6 +441,12 @@ impl SettingsView {
     }
 
     /// The page with the card of `service`, with the keyboard on it.
+    #[cfg(test)]
+    pub(crate) fn board_dialog(&self) -> Option<adw::Dialog> {
+        let live = self.sources_live.borrow();
+        live.as_ref()?.boards.as_ref()?.dialog()
+    }
+
     pub fn show_connector(self: &Rc<Self>, service: Service) {
         self.show_page(connector_page(service));
         let weak = Rc::downgrade(self);
@@ -563,6 +578,7 @@ impl SettingsView {
                 state.connect_supported,
                 state.has(switchyard_proto::CAPABILITY_AWS_INBOX),
                 state.has(switchyard_proto::CAPABILITY_CALENDAR),
+                state.has(switchyard_proto::CAPABILITY_JIRA_BOARDS),
             )),
             SettingsPage::General if app_core::search::supported(&state.capabilities) => {
                 signature(&"search")
@@ -1133,6 +1149,9 @@ impl SettingsView {
         jql.add_suffix(&test);
         jira.add(&jql);
         jira.add(&found);
+        let boards = state
+            .has(switchyard_proto::CAPABILITY_JIRA_BOARDS)
+            .then(|| BoardsSetting::new(&self.ctx, &self.root, &jira, &s.jira_boards));
 
         let emoji = entry_row("Trigger emoji", &s.slack_trigger_emoji);
         slack.add(&emoji);
@@ -1154,6 +1173,7 @@ impl SettingsView {
         *self.sources_live.borrow_mut() = Some(SourcesLive {
             switches: switches.clone(),
             jql: jql.clone(),
+            boards: boards.clone(),
             found: found.clone(),
             everyone: everyone.clone(),
             base: base.clone(),
@@ -1178,6 +1198,9 @@ impl SettingsView {
                 let query = query_or_default(jql.text().trim());
                 jql.set_text(&query);
                 s.jira_jql = query;
+                if let Some(boards) = &boards {
+                    s.jira_boards = boards.chosen();
+                }
                 s.slack_trigger_emoji = emoji.text().trim().trim_matches(':').to_string();
             },
             move || {

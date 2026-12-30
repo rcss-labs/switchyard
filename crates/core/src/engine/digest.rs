@@ -101,7 +101,14 @@ impl Engine {
         if incoming.source != SourceKind::Slack
             || self.store.get_source_item(&incoming.id)?.is_none()
         {
-            return self.store.upsert_source_item(incoming).map(|_| ());
+            let was_of_a_board = self.store.delete_board_item(&incoming.id)?;
+            self.store.upsert_source_item(incoming)?;
+            // The Inbox never showed it, so what differs from what a board said is no news.
+            if was_of_a_board {
+                self.store
+                    .update_source_item(&incoming.id, |item| item.changes.clear())?;
+            }
+            return Ok(());
         }
         self.store.update_source_item(&incoming.id, |item| {
             item.status = incoming.status.clone();

@@ -1021,6 +1021,8 @@ pub struct Settings {
     pub slack_trigger_emoji: String,
     /// `https://yumdrake.example.com`: the server of both Yumdrake logins. Empty: none.
     pub yumdrake_url: String,
+    /// The Jira boards shown on the page "Jira boards". Empty: no page.
+    pub jira_boards: Vec<crate::boards::JiraBoardChoice>,
     /// Whether the Inbox has the failed runs of everybody, not only the owner's.
     pub yumdrake_everyone: bool,
     /// Since when it has. Core's own: what a client sends is not kept.
@@ -1170,6 +1172,7 @@ impl Default for Settings {
             jira_jql: "assignee = currentUser() AND statusCategory != Done".into(),
             slack_trigger_emoji: "robot_face".into(),
             yumdrake_url: String::new(),
+            jira_boards: Vec::new(),
             yumdrake_everyone: false,
             yumdrake_everyone_since: None,
             enabled_sources: Vec::new(),

@@ -8,6 +8,7 @@ ColumnLayout {
     signal newAgentRequested()
     signal inboxRequested()
     signal questionsRequested()
+    signal boardsRequested()
     signal planRequested()
     function focusSearch() { search.forceActiveFocus() }
     readonly property bool onPage: app.selectedAgentId === "" && app.shells.selected === ""
@@ -54,6 +55,14 @@ ColumnLayout {
         count: app.inboxUnseen > 0 ? app.inboxUnseen : ""
         on: nav.section === "inbox" && nav.onPage
         onClicked: nav.inboxRequested()
+    }
+    NavRow {
+        objectName: "boardsRow"
+        visible: app.boards.listed
+        icon.name: "view-grid"
+        text: "Jira boards"
+        on: nav.section === "boards" && nav.onPage
+        onClicked: nav.boardsRequested()
     }
     NavRow {
         objectName: "questionsRow"

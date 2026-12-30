@@ -6,6 +6,7 @@ pub mod api_types;
 pub mod asknotice;
 pub mod attach;
 pub mod aws;
+pub mod boards;
 // Calendar and held notifications
 pub mod calendar;
 pub mod circles;

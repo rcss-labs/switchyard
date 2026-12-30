@@ -72,6 +72,7 @@ public enum Capabilities {
     public static let servers = "servers"
     public static let calendar = "calendar", hold = "hold"
     public static let launcher = "launcher"
+    public static let jiraBoards = "jira_boards"
     public static let branches = "branches", filesSeen = "files_seen", toolbox = "toolbox", running = "running", bundles = "bundles", account = "account"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
@@ -646,6 +647,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var slackTriggerEmoji = "robot_face"
     /// The server of both Yumdrake logins. Empty: none.
     public var yumdrakeUrl = ""
+    /// The boards of the page "Jira boards". nil from an older Core.
+    public var jiraBoards: [JiraBoardChoice]?
     /// Failed runs of everybody, not only the owner's. nil from an older Core, which does not know the setting. Core keeps
     /// its own moment from when it went on, which the app neither reads nor sends.
     public var yumdrakeEveryone: Bool?
@@ -721,6 +724,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case yumdrakeEveryone = "yumdrake_everyone"
         case askAwsIdentity = "ask_aws_identity", accountMarks = "account_marks", toolboxNames = "toolbox_names"
         case aws, calendar, telemetry, launcher
+        case jiraBoards = "jira_boards"
         case onLimit = "on_limit"
     }
     public init(from d: Decoder) throws {
@@ -758,6 +762,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         accountMarks = (try? c.decodeIfPresent([AccountMark].self, forKey: .accountMarks)) ?? nil
         toolboxNames = (try? c.decodeIfPresent([String].self, forKey: .toolboxNames)) ?? nil
         aws = (try? c.decodeIfPresent(AwsSettings.self, forKey: .aws)) ?? nil
+        jiraBoards = (try? c.decodeIfPresent([JiraBoardChoice].self, forKey: .jiraBoards)) ?? nil
         calendar = (try? c.decodeIfPresent(CalendarSettings.self, forKey: .calendar)) ?? nil
         telemetry = (try? c.decodeIfPresent(TelemetrySettings.self, forKey: .telemetry)) ?? nil
         launcher = try c.decodeIfPresent(LauncherSettings.self, forKey: .launcher) ?? def.launcher
@@ -904,6 +909,7 @@ public enum Event: Codable, Sendable, Equatable {
     case updateChanged(UpdateStatus)
     /// A connector's state, account or settings changed; clients re-list.
     case connectorsChanged
+    case boardsChanged(id: UInt64)
     case calendarChanged
     case holdChanged
     case templatesChanged
@@ -931,6 +937,7 @@ public enum Event: Codable, Sendable, Equatable {
     struct LogData: Codable { var file: LogFile }
     struct LogFilterData: Codable { var id: String; var filter: LogFilter }
     struct TeachData: Codable { var project: String; var open: Int }
+    struct BoardData: Codable { var id: UInt64 }
     struct NoticeSession: Codable { var sessionId: String; enum CodingKeys: String, CodingKey { case sessionId = "session_id" } }
     struct InboxData: Codable { var unseen: UInt32 }
     struct NoticeData: Codable {
@@ -975,6 +982,7 @@ public enum Event: Codable, Sendable, Equatable {
             self = .terminalType(try c.decode(TerminalTypeRequest.self, forKey: .data))
         case "connectors_changed": self = .connectorsChanged
         case "calendar_changed": self = .calendarChanged
+        case "boards_changed": self = .boardsChanged(id: try c.decode(BoardData.self, forKey: .data).id)
         case "hold_changed": self = .holdChanged
         case "templates_changed": self = .templatesChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
@@ -999,6 +1007,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .projectsChanged: try c.encode("projects_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .boardsChanged(let id): try c.encode("boards_changed", forKey: .type); try c.encode(BoardData(id: id), forKey: .data)
         case .calendarChanged: try c.encode("calendar_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .holdChanged: try c.encode("hold_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .limitsChanged(let limits): try c.encode("limits_changed", forKey: .type); try c.encode(limits, forKey: .data)
