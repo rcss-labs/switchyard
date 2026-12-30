@@ -44,6 +44,14 @@ impl Engine {
         let mut routine = p.routine;
         self.check_routine(&routine)?;
         self.still_to_come(&routine.schedule)?;
+        // What the owner is asked to approve has to be something they can see.
+        let saved = self.saved_connections()?;
+        let unknown = |id: &&String| !saved.iter().any(|server| server.id == **id);
+        if let Some(id) = routine.connections.iter().find(unknown) {
+            return Err(invalid(format!(
+                "there is no saved connection {id}: `yard routine connections` lists them"
+            )));
+        }
         let _one = self.routines.starting.lock().await;
         let all = self.routines.book.all();
         let old = match p.id.as_deref().filter(|id| !id.is_empty()) {
@@ -78,6 +86,7 @@ impl Engine {
                 approved: false,
                 handled_until: self.now(),
                 proposal,
+                gone: Default::default(),
             },
         };
         self.routines.book.put(&entry).map_err(internal)?;

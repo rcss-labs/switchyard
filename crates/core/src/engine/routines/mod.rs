@@ -167,6 +167,7 @@ impl Engine {
                     approved: true,
                     handled_until: self.now(),
                     proposal: None,
+                    gone: Default::default(),
                 }
             }
         };
@@ -222,6 +223,8 @@ impl Engine {
         self.not_an_agent("", NOT_FOR_AGENTS)?;
         let _one = self.routines.starting.lock().await;
         self.routine_entry(id)?;
+        // First, so that a routine never goes while an agent of it keeps the access.
+        self.end_routine_access(id, None).map_err(internal)?;
         self.routines.book.remove(id).map_err(internal)?;
         self.store.delete_routine_runs(id).map_err(store_err)?;
         self.bus.publish(&Event::RoutinesChanged {});

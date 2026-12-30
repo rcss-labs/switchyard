@@ -113,6 +113,7 @@ Desktop clients have separate build requirements and checks:
 - [OpenCode agents](docs/opencode.md)
 - [Remote hosts](docs/remote.md)
 - [Servers and databases for an agent](docs/servers.md)
+- [Routines](docs/routines.md): agents that start by themselves at set times
 - [How Switchyard suggests a repository](docs/workspaces.md)
 - [Agents in the desktop's search](docs/launcher.md)
 

@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `engine_switch`: see "Switching the engine"; `launcher`: see "Desktop search") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `saved_servers`: see "Saved connections"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `engine_switch`: see "Switching the engine"; `launcher`: see "Desktop search") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -152,7 +152,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `plan_changed {}`, `servers_changed {session_id}` (see "Servers"), `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `calendar_changed {}` and `hold_changed {}` (see "Calendar and held notifications"), `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `plan_changed {}`, `servers_changed {session_id}` (see "Servers"), `saved_servers_changed {}` (see "Saved connections"), `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `calendar_changed {}` and `hold_changed {}` (see "Calendar and held notifications"), `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -1103,6 +1103,36 @@ ServerInput {…, database?, tls?: {mode, ca?}, ca_name?, through?, aws?: {profi
 
 **Compatibility.** A client that does not find the capability `databases` offers none and shows a database row as a server of an unknown protocol. An app of the servers release does the same. A host with an older Runner gets `database_protocols` left out and refuses with "Update Switchyard on NAME to use databases."; its `yard` says of a database "uses postgres, which this `yard` cannot connect to". The link protocol and the store are unchanged: the new fields stand in the same rows, and an older Core that reads a database row shows it as an unknown protocol and keeps the fields it does not know.
 
+### Saved connections
+
+Capability `saved_servers`. SSH servers and databases that the owner keeps in Settings, for no agent in particular, so that an agent started by a routine can be lent some of them. Design and reasons: `docs/superpowers/specs/2026-12-30-routines-design.md`.
+
+```
+saved_servers.list       {} -> Servers
+saved_servers.save       {server: ServerInput, secret?, forget_secret?} -> Servers
+saved_servers.remove     {id} -> Servers
+saved_servers.accept_key {id, fingerprint} -> Servers
+saved_servers.try        {id} -> Servers                (answers when the try is over; the check is ended after 52 s)
+
+event saved_servers_changed {}
+
+Server      {…, saved?: true}                            (in `servers.list` only)
+```
+
+Everything is as for a server or a database of an agent (above) except:
+
+- **Protocols.** `protocols` is `["ssh"]`: an agent cannot work with RDP, so it is refused (-32602, field `protocol`). `database_protocols` and `database_howto` are always there. `computer` is "this computer", `usable` is true, and there is no `note`, `update_command` or `rdp_program`.
+- **At most 100** (-32005), and no two with one name: -32005 "There is already a saved connection named NAME." with `data: {field: "name"}`. The same when an agent that was lent the connection has a server of its own with the new name. `through` names another saved connection.
+- **The password stays** until the connection is deleted or `forget_secret` is sent; no end of an agent and no start of Core deletes it. Its key store entries are `saved.ID.PART`.
+- **`saved_servers.try` needs no agent.** Core starts `yard connect NAME --check` on its own computer with `saved` where a session id goes. Only while a try runs do `servers.list`, `servers.secret`, `servers.host_key` and `servers.result` answer for the session id `saved`, and only about the connection that is tried and the server it goes through. At any other time, for a process of an agent, and over a host's link, `saved` is an unknown session (-32001).
+- **Only the owner.** Every `saved_servers.*` call of an agent's process is refused (-32014), `list` and `try` too. Over a host's link they are unknown (-32601).
+
+**Lent to an agent.** `servers.list` of a session holds its own servers and, after them, the saved ones lent to it, those with `saved: true`. An app shows no "Edit", "Remove", "Try" or "Accept" on such a row: `servers.save`, `servers.remove`, `servers.accept_key` and `servers.try` refuse it with -32005 "This connection is saved in Settings. Change it there." What the agent's connection finds (a key that changed, a refused login, that it worked) is written to the saved connection and sends `saved_servers_changed`; a change in Settings is used by the agent at once and sends `servers_changed` for it. The limit of 20 counts an agent's own servers only. An own server cannot have the name of a lent one. A connection that is deleted is gone for every agent it was lent to. When an agent becomes `done` or is removed it loses what it was lent, and nothing of the saved connection changes.
+
+No method lends a connection: an agent could then lend itself some. Core does it for the runs of a routine.
+
+**Compatibility.** Additive. The tables `saved_servers`, `session_grants` and `saved_secret_leftovers` are made outside the migrations, and an older Core never looks at them.
+
 ## Logs
 
 Capability `logs`. A reader for big logs, on this computer or a host.
@@ -1950,7 +1980,7 @@ A text (the typed words for the form), at every reader: line breaks (also U+2028
 ## Routines
 
 Capability `routines`. A routine starts an agent by itself at set times with a set prompt; the
-types are in `crates/proto/src/routines.rs`.
+types are in `crates/proto/src/routines.rs`. What the owner reads is in [routines.md](routines.md).
 
 ```
 routines.list {} -> Routine[]                routines.save {routine: RoutineInput} -> Routine
@@ -1977,6 +2007,15 @@ event routines_changed {}
 - Its agent is an ordinary one, with `Session.routine = {id, name, run_id}`.
 - `workspace.kind: "own"` is `<scratch root>/routines/<routine id>`, kept when the routine is
   deleted.
-- Saved connections cannot be given to a run yet: a routine that names one makes no agent, and the
-  run is `needs_you`.
+- `RoutineInput.connections` are ids of saved connections. Before a run they are looked at: one
+  that is deleted, has no accepted key, holds back a refused login, lacks its password or lacks the
+  server it goes through gives no agent, and a run `needs_you` whose `reason` names it. With
+  connections a routine runs on this computer only.
+- The agent of a run is lent them before its launch is offered. The next run, and deleting the
+  routine, take them from the agents of earlier runs (see "Saved connections").
+- `routines.connections` gives id, name and `kind` (the protocol) of every saved connection, to
+  agents too. `propose` refuses an id that is not among them.
+- A host's link relays no `routines.*` method.
+- Routines are in `routines.json` in the data folder; runs in the table `routine_runs`, the newest
+  50 of each routine.
 

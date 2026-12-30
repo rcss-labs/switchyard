@@ -322,16 +322,126 @@ async fn a_stop_while_starting_gives_no_second_agent() {
     assert!(sessions(&mut rig).await.is_empty());
 }
 
+/// A connection saved in Settings, with no key accepted yet. Its login is the owner's own, so
+/// there is no password to keep.
+async fn saved(rig: &mut Rig, name: &str) -> String {
+    let server = json!({"name": name, "protocol": "ssh", "address": "db1.internal",
+                        "user": "deploy", "auth": "own"});
+    let list = rig
+        .ok("saved_servers.save", json!({"server": server}))
+        .await;
+    let servers = list["servers"].as_array().unwrap();
+    id_of(servers.iter().find(|s| s["name"] == name).unwrap())
+}
+
+/// As after the owner accepted its key in a try (`saved_servers.rs` has that way).
+fn accept_key(rig: &Rig, id: &str) {
+    let store = rig.store();
+    let mut row = store.saved_servers().unwrap();
+    row.retain(|r| r.id == id);
+    let mut data: Value = serde_json::from_str(&row[0].data).unwrap();
+    data["server"]["host_key"]["state"] = json!("accepted");
+    row[0].data = data.to_string();
+    store.put_saved_server(&row[0]).unwrap();
+}
+
+async fn trusted(rig: &mut Rig, name: &str) -> String {
+    let id = saved(rig, name).await;
+    accept_key(rig, &id);
+    id
+}
+
+/// The names of the connections that an agent has.
+async fn reaches(rig: &mut Rig, session: &str) -> Vec<String> {
+    let list = rig.ok("servers.list", json!({"session_id": session})).await;
+    let servers = list["servers"].as_array().unwrap().iter();
+    servers
+        .map(|s| s["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The next day's run, of which the newest is the `count`th. Gives its session.
+async fn next_run(rig: &mut Rig, app: &App, id: &str, count: usize) -> String {
+    next_day(rig);
+    let run = run_is(rig, id, count, "running").await;
+    let session = run["session_id"].as_str().unwrap().to_string();
+    app.hosts(&session).await;
+    session
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_connection_that_cannot_be_given_makes_no_agent_and_says_so() {
+async fn a_deleted_or_unaccepted_connection_makes_no_agent_and_says_so() {
     let mut rig = rig().await;
     let _app = rig.app("desk", None).await;
+    let web = saved(&mut rig, "web1").await;
     let schedule = daily(&rig);
-    let id = routine(&mut rig, schedule, json!({"connections": ["gone"]})).await;
+    let id = routine(&mut rig, schedule, json!({"connections": [web]})).await;
+    let named = rig.ok("routines.connections", json!({})).await;
+    assert_eq!(named, json!([{"id": web, "name": "web1", "kind": "ssh"}]));
     move_clock(&rig, 61);
     let run = run_is(&mut rig, &id, 1, "needs_you").await;
-    assert!(run["reason"].as_str().is_some());
+    let why = run["reason"].as_str().unwrap();
+    assert!(why.starts_with("web1: "), "{why}");
+
+    rig.ok("saved_servers.remove", json!({"id": web})).await;
+    next_day(&rig);
+    let run = run_is(&mut rig, &id, 2, "needs_you").await;
+    assert_eq!(run["reason"], "web1 is not in Settings any more.");
     assert!(sessions(&mut rig).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_choice_counts_from_the_next_run() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let (web, db) = (
+        trusted(&mut rig, "web1").await,
+        trusted(&mut rig, "db1").await,
+    );
+    let (id, first) = first_run(&mut rig, &app, json!({"connections": [web]})).await;
+    assert_eq!(reaches(&mut rig, &first).await, ["web1"]);
+    let mut changed = shown(&mut rig, &id).await;
+    changed["connections"] = json!([db]);
+    rig.ok("routines.save", json!({"routine": changed})).await;
+    assert_eq!(reaches(&mut rig, &first).await, ["web1"]);
+    stop(&mut rig, &first, "Done.").await;
+    let second = next_run(&mut rig, &app, &id, 2).await;
+    assert_eq!(reaches(&mut rig, &second).await, ["db1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_run_ends_the_access_of_the_earlier_one() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let web = trusted(&mut rig, "web1").await;
+    let (id, first) = first_run(&mut rig, &app, json!({"connections": [web]})).await;
+    stop(&mut rig, &first, "Done.").await;
+    // Until the next run the owner can go on with the agent.
+    assert_eq!(reaches(&mut rig, &first).await, ["web1"]);
+    let second = next_run(&mut rig, &app, &id, 2).await;
+    assert!(reaches(&mut rig, &first).await.is_empty());
+    assert_eq!(reaches(&mut rig, &second).await, ["web1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_routine_ends_the_access_of_its_runs() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let web = trusted(&mut rig, "web1").await;
+    let (id, session) = first_run(&mut rig, &app, json!({"connections": [web]})).await;
+    rig.ok("routines.delete", json!({"id": id})).await;
+    assert!(reaches(&mut rig, &session).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proposal_cannot_name_an_unknown_connection() {
+    let mut rig = rig().await;
+    let mut routine = asked(&rig, PROMPT);
+    routine["connections"] = json!(["nothing"]);
+    let (_, why) = rig
+        .err("routines.propose", json!({"routine": routine}))
+        .await;
+    assert!(why.contains("yard routine connections"), "{why}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

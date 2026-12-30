@@ -29,7 +29,7 @@ mod telemetry;
 mod timeline;
 
 pub use agent_usage::Totals;
-pub use servers::StoredServer;
+pub use servers::{SavedServer, StoredServer};
 pub use telemetry::UsageOfModel;
 pub use timeline::{Recorded, RecordedLane, StateSpan};
 
@@ -254,6 +254,12 @@ impl Store {
              CREATE TABLE IF NOT EXISTS routine_runs (
                 id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, at TEXT NOT NULL,
                 data TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS saved_servers (
+                id TEXT PRIMARY KEY, position INTEGER NOT NULL, data TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS session_grants (
+                session_id TEXT NOT NULL, saved_id TEXT NOT NULL,
+                PRIMARY KEY (session_id, saved_id));
+             CREATE TABLE IF NOT EXISTS saved_secret_leftovers (account TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS agent_usage_seen (
                 session_id TEXT NOT NULL, conversation_id TEXT NOT NULL, data TEXT NOT NULL,
                 PRIMARY KEY (session_id, conversation_id));",

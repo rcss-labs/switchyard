@@ -222,7 +222,7 @@ impl Engine {
                 run.reason = Some(why);
             })
         };
-        if let Err(why) = self.routine_connections_ready(&entry.routine.connections) {
+        if let Err(why) = self.routine_connections_ready(entry) {
             end(RunState::NeedsYou, why);
         } else if let Err(why) = self.start_routine_agent(entry, &run).await {
             end(RunState::Failed, why);
@@ -317,7 +317,22 @@ impl Engine {
                 .iter()
                 .find(|s| s.routine.as_ref().is_some_and(|r| r.run_id == run.id));
             match made {
-                Some(session) => self.routine_session_changed(session),
+                Some(session) => {
+                    // The stop may have been before its connections were lent.
+                    let entry = self.routines.book.get(&run.routine_id);
+                    if let Some(entry) = entry.filter(|_| !super::super::is_over(session.state)) {
+                        let connections = &entry.routine.connections;
+                        let lent = self.grant_routine_connections(
+                            &session.id,
+                            &run.routine_id,
+                            connections,
+                        );
+                        if let Err(why) = lent {
+                            tracing::warn!(session = %session.id, "nothing was lent: {why}");
+                        }
+                    }
+                    self.routine_session_changed(session)
+                }
                 None => self.change_routine_run(&run.id, |run| {
                     run.state = RunState::Failed;
                     run.reason = Some(STOPPED_WHILE_BEGINNING.into());

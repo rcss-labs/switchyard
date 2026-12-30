@@ -4,12 +4,13 @@ use super::super::templates::{aside, write};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use switchyard_proto::{RoutineInput, RoutineProposal};
 
 /// The fields this version writes. Others of a later version stay as they are.
-const FIELDS: [&str; 13] = [
+const FIELDS: [&str; 14] = [
     "id",
     "name",
     "prompt",
@@ -23,6 +24,7 @@ const FIELDS: [&str; 13] = [
     "approved",
     "handled_until",
     "proposal",
+    "gone",
 ];
 
 /// A routine as it is stored.
@@ -36,6 +38,9 @@ pub(super) struct Entry {
     pub handled_until: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal: Option<RoutineProposal>,
+    /// The names of its connections that were deleted, by their ids.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gone: BTreeMap<String, String>,
 }
 
 impl Entry {

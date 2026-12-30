@@ -87,6 +87,7 @@ pub fn server(id: &str, name: &str, protocol: &str, address: &str) -> Server {
         limits: None,
         hide: Vec::new(),
         access: None,
+        saved: false,
     }
 }
 

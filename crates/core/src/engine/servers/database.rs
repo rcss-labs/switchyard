@@ -2,6 +2,7 @@
 
 use super::super::*;
 use super::book::{Row, Stored};
+use super::owner::Owner;
 use base64::Engine as _;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -16,6 +17,7 @@ pub(super) fn save_problem(
     input: &ServerInput,
     rows: &[Row],
     old: Option<&Stored>,
+    owner: &Owner,
 ) -> Option<RpcError> {
     let id = input.id.as_deref();
     if input.protocol != PROTOCOL_SSH {
@@ -31,7 +33,11 @@ pub(super) fn save_problem(
             server.id == through && server.protocol == PROTOCOL_SSH && id != Some(through)
         });
         if !fits {
-            return Some(of_field("through", "Choose an SSH server of this agent."));
+            let sentence = match owner {
+                Owner::Session(_) => "Choose an SSH server of this agent.",
+                Owner::Saved => "Choose a saved SSH server.",
+            };
+            return Some(of_field("through", sentence));
         }
     }
     let tls = input.tls.as_ref()?;
