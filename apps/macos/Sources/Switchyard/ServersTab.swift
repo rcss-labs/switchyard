@@ -41,7 +41,7 @@ struct ServersTab: View {
                     }
                     if view.servers.isEmpty { empty(finished) }
                     ForEach(view.servers) { server in
-                        ServerRow(session: session, server: server, view: view)
+                        ServerRow(owner: id, finished: finished, server: server, view: view)
                         Divider()
                     }
                 }
@@ -87,17 +87,19 @@ private struct CommandLine: View {
     }
 }
 
-private struct ServerRow: View {
+/// One server of an agent, or of Settings, Connections.
+struct ServerRow: View {
     @Environment(AppStore.self) private var store
-    let session: Session
+    /// The agent's id, or `ServersModel.savedOwner`.
+    let owner: String
+    let finished: Bool
     let server: AgentServer
     let view: AgentServers
 
     var body: some View {
         let model = store.servers
-        let finished = session.state == .done
         let actions = server.actions(in: view, finished: finished)
-        let busy = model.isBusy(server.id, in: session.id)
+        let busy = model.isBusy(server.id, in: owner)
         let name = CopyText.visible(server.name)
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -106,7 +108,7 @@ private struct ServerRow: View {
                 Spacer(minLength: 8)
                 // A finished agent reaches nothing: its list is only what it had.
                 if !finished {
-                    let trying = model.isTrying(server.id, in: session.id)
+                    let trying = model.isTrying(server.id, in: owner)
                     if trying { ProgressView().controlSize(.small) }
                     Text(verbatim: trying ? "Trying…" : server.stateWords).font(.callout.weight(.medium))
                         .foregroundStyle(trying ? Brand.quietInk : server.stateTone?.ink ?? Brand.quietInk).fixedSize()
@@ -122,13 +124,15 @@ private struct ServerRow: View {
                 Text(verbatim: detail).font(.callout).foregroundStyle(server.keyChanged ? ItemTone.bad.ink : Color.primary)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-            if !finished, let key = server.keyToAccept { offered(key) }
+            if server.isLent {
+                Text("Saved in Settings, Connections. Change it there.").font(.caption).foregroundStyle(Brand.quietInk)
+            } else if !finished, let key = server.keyToAccept { offered(key) }
             if actions.open, let why = server.openBlocked(in: view) {
                 Text(verbatim: why).font(.caption).foregroundStyle(ItemTone.attention.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 CommandLine(command: AgentServers.installFreeRDP)
             }
-            if let problem = model.problem(of: server.id, in: session.id) { ProblemLine(text: CopyText.visible(problem)) }
-            if actions != ServerActions() || (!finished && server.keyToAccept != nil) { buttons(actions, name: name, busy: busy) }
+            if let problem = model.problem(of: server.id, in: owner) { ProblemLine(text: CopyText.visible(problem)) }
+            if actions != ServerActions() || (!finished && !server.isLent && server.keyToAccept != nil) { buttons(actions, name: name, busy: busy) }
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -149,7 +153,7 @@ private struct ServerRow: View {
         }
         .padding(8).frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(.quinary))
-        .task(id: key.fingerprint) { await store.servers.holdKey(server.id, fingerprint: key.fingerprint, of: session.id) }
+        .task(id: key.fingerprint) { await store.servers.holdKey(server.id, fingerprint: key.fingerprint, of: owner) }
     }
 
     private func keyLines(_ heading: String, _ key: ServerKeyPrint) -> some View {
@@ -161,11 +165,11 @@ private struct ServerRow: View {
     }
 
     private func buttons(_ actions: ServerActions, name: String, busy: Bool) -> some View {
-        let model = store.servers, id = session.id
+        let model = store.servers, id = owner
         let program = view.rdpProgram
         return HStack(spacing: 8) {
             Spacer(minLength: 0)
-            if session.state != .done, let key = server.keyToAccept {
+            if !finished, !server.isLent, let key = server.keyToAccept {
                 let what = key.keyType == "x509" ? "certificate" : "key"
                 let title = server.keyChanged ? "Accept the new \(what)" : "Accept \(what)"
                 Button(title) { Task { await model.acceptShown(server, of: id) } }

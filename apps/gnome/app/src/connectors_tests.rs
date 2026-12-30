@@ -672,8 +672,8 @@ fn a_login_that_core_refused_is_not_offered_to_be_kept_by_the_form() {
 
 fn the_empty_inbox_names_yumdrake_only_for_a_core_that_has_it() {
     for (has, on, sentence) in [
-        (true, false, "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here."),
-        (true, true, "New Jira tickets, GitHub review requests, marked Slack messages and your failed Yumdrake runs show up here. Nothing starts until you send an item to an agent."),
+        (true, false, "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and failed runs here."),
+        (true, true, "New Jira tickets, GitHub review requests, marked Slack messages and failed Yumdrake runs show up here. Nothing starts until you send an item to an agent."),
         (false, false, "Turn on Jira, GitHub or Slack to get tickets, pull requests and marked Slack messages here."),
         (false, true, "New tickets, review requests and marked Slack messages appear here as the sources are polled."),
     ] {
@@ -933,6 +933,117 @@ fn what_agents_are_told_has_its_own_block() {
     host.close();
 }
 
+fn open_sources(host: &Host) {
+    let view = crate::settings::SettingsView::new(host.ctx.clone());
+    host.window.set_content(Some(&view.root));
+    view.show_page(SettingsPage::Sources);
+    pump_until_idle();
+}
+
+fn runs_choice(host: &Host) -> adw::ComboRow {
+    named(&host.root(), "sy-yumdrake-everyone")
+        .downcast::<adw::ComboRow>()
+        .unwrap()
+}
+
+/// The arguments of the last `settings.save` that Core was sent.
+fn last_settings_save(host: &Host) -> serde_json::Value {
+    host.core
+        .data()
+        .requests
+        .iter()
+        .rev()
+        .find(|(method, _)| method == "settings.save")
+        .map(|(_, params)| params["settings"].clone())
+        .expect("a settings.save")
+}
+
+fn the_runs_choice_is_shown_only_to_a_core_that_has_the_setting() {
+    for has in [true, false] {
+        let host = Host::new(|data| {
+            yumdrake_connected(data);
+            data.settings_without_yumdrake_everyone = !has;
+        });
+        open_sources(&host);
+        assert_eq!(mapped(&host, "sy-yumdrake-everyone"), has, "{has}");
+        host.close();
+    }
+}
+
+fn the_runs_choice_is_off_while_failed_runs_are_not_in_the_inbox() {
+    let host = Host::new(|data| {
+        yumdrake_connected(data);
+        data.settings.enabled_sources = vec![];
+    });
+    open_sources(&host);
+    let choice = runs_choice(&host);
+    assert!(!choice.is_sensitive(), "the source is off");
+    let runs = named(&host.root(), "sy-source-yumdrake")
+        .downcast::<adw::SwitchRow>()
+        .unwrap();
+    runs.set_active(true);
+    pump_until_idle();
+    assert!(choice.is_sensitive(), "the source is on");
+    host.close();
+}
+
+fn a_runs_choice_is_saved_with_its_value_and_no_other_field() {
+    let host = Host::new(yumdrake_connected);
+    open_sources(&host);
+    let choice = runs_choice(&host);
+    assert_eq!(choice.selected(), 0, "only the owner's failures at first");
+    choice.set_selected(1);
+    host.button("sy-settings-save").emit_clicked();
+    pump_until("the save", || host.core.data().settings.yumdrake_everyone);
+    let sent = last_settings_save(&host);
+    assert_eq!(sent["yumdrake_everyone"], serde_json::json!(true));
+    assert!(sent.get("yumdrake_everyone_since").is_none(), "{sent}");
+    host.close();
+}
+
+fn saving_another_setting_sends_no_runs_field_an_older_core_did_not_send() {
+    let host = Host::new(|data| {
+        yumdrake_connected(data);
+        data.settings_without_yumdrake_everyone = true;
+    });
+    open_sources(&host);
+    let jql = named(&host.root(), "sy-jql")
+        .downcast::<adw::EntryRow>()
+        .unwrap();
+    jql.set_text("project = OPS");
+    host.button("sy-settings-save").emit_clicked();
+    pump_until("the save", || {
+        host.core.data().settings.jira_jql == "project = OPS"
+    });
+    let sent = last_settings_save(&host);
+    assert_eq!(sent["jira_jql"], serde_json::json!("project = OPS"));
+    assert!(sent.get("yumdrake_everyone").is_none(), "{sent}");
+    host.close();
+}
+
+fn a_refused_runs_choice_goes_back_and_says_why() {
+    let host = Host::new(yumdrake_connected);
+    open_sources(&host);
+    host.core.data().failing_methods = vec!["settings.save".into()];
+    let choice = runs_choice(&host);
+    choice.set_selected(1);
+    host.button("sy-settings-save").emit_clicked();
+    pump_until("the refusal", || {
+        host.button("sy-settings-save").is_sensitive()
+    });
+    assert_eq!(choice.selected(), 0, "the old value is shown again");
+    assert!(!host.core.data().settings.yumdrake_everyone);
+    assert!(
+        all(&host.root(), &|w| w.is::<gtk::Label>() && w.is_mapped())
+            .iter()
+            .any(|w| w
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().contains("injected failure"))),
+        "the reason is shown"
+    );
+    host.close();
+}
+
 pub(crate) fn the_connector_screens() {
     what_agents_are_told_has_its_own_block();
     the_yumdrake_card_tells_the_two_logins();
@@ -953,4 +1064,9 @@ pub(crate) fn the_connector_screens() {
     an_unreachable_service_offers_to_save_without_checking_and_cancel_drops_a_check();
     the_cards_follow_core_without_losing_what_was_typed();
     a_problem_is_a_row_above_an_empty_inbox();
+    the_runs_choice_is_shown_only_to_a_core_that_has_the_setting();
+    the_runs_choice_is_off_while_failed_runs_are_not_in_the_inbox();
+    a_runs_choice_is_saved_with_its_value_and_no_other_field();
+    saving_another_setting_sends_no_runs_field_an_older_core_did_not_send();
+    a_refused_runs_choice_goes_back_and_says_why();
 }

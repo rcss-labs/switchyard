@@ -2,28 +2,41 @@ import Foundation
 import Observation
 
 extension CoreClient {
+    /// The connections saved in Settings are the list of an owner that is no agent, with calls of their own.
+    private func serverCall(_ method: String, of owner: String, _ params: [String: JSONValue]) -> (String, JSONValue) {
+        var params = params
+        if owner == ServersModel.savedOwner { return ("saved_servers." + method, .object(params)) }
+        params["session_id"] = .string(owner)
+        return ("servers." + method, .object(params))
+    }
+
     public func servers(of session: String) async throws -> AgentServers {
-        try await call("servers.list", params: ["session_id": .string(session)])
+        let (method, params) = serverCall("list", of: session, [:])
+        return try await call(method, params: params)
     }
 
     public func saveServer(_ server: ServerInput, secret: String?, forgetSecret: Bool, of session: String) async throws -> AgentServers {
-        var params: [String: JSONValue] = ["session_id": .string(session), "server": server.params]
+        var params: [String: JSONValue] = ["server": server.params]
         if let secret { params["secret"] = .string(secret) }
         if forgetSecret { params["forget_secret"] = .bool(true) }
-        return try await call("servers.save", params: .object(params))
+        let (method, all) = serverCall("save", of: session, params)
+        return try await call(method, params: all)
     }
 
     public func removeServer(_ id: String, of session: String) async throws -> AgentServers {
-        try await call("servers.remove", params: ["session_id": .string(session), "id": .string(id)])
+        let (method, params) = serverCall("remove", of: session, ["id": .string(id)])
+        return try await call(method, params: params)
     }
 
     public func acceptServerKey(_ id: String, fingerprint: String, of session: String) async throws -> AgentServers {
-        try await call("servers.accept_key", params: ["session_id": .string(session), "id": .string(id), "fingerprint": .string(fingerprint)])
+        let (method, params) = serverCall("accept_key", of: session, ["id": .string(id), "fingerprint": .string(fingerprint)])
+        return try await call(method, params: params)
     }
 
     /// Core answers when the try is over, after at most about a minute: on a connection of its own, so that nothing else waits.
     public func tryServer(_ id: String, of session: String) async throws -> AgentServers {
-        try await callAlone("servers.try", params: ["session_id": .string(session), "id": .string(id)], timeout: .seconds(75))
+        let (method, params) = serverCall("try", of: session, ["id": .string(id)])
+        return try await callAlone(method, params: params, timeout: .seconds(75))
     }
 
     /// What the app runs to open the desktop of an RDP server.
@@ -83,6 +96,10 @@ public final class ServersModel {
     @ObservationIgnored weak var store: AppStore?
     /// Core has the capability `servers`. Without it there is no entry and nothing is asked.
     public internal(set) var supported = false
+    /// Core has `saved_servers`: Settings has the page Connections.
+    public internal(set) var savedSupported = false
+    /// The owner of the saved connections, where an agent's id goes. No agent has it.
+    public nonisolated static let savedOwner = "saved"
     private var views: [String: AgentServers] = [:]
     private var errors: [String: String] = [:]
     /// What the last action on a row could not do, by `session/server`.
@@ -119,11 +136,16 @@ public final class ServersModel {
     }
 
     public func load(_ session: String) async {
-        guard supported, let store else { return }
+        guard session == Self.savedOwner ? savedSupported : supported, let store else { return }
         asked += 1
         let number = asked
         do { apply(try await store.client.servers(of: session), to: session, number) }
         catch { if number > taken[session, default: 0] { errors[session] = Self.words(of: error) } }
+    }
+
+    /// Saved connections are also what a routine chooses from: read again once they were read.
+    func savedChanged() async {
+        if views[Self.savedOwner] != nil || onScreen == Self.savedOwner { await load(Self.savedOwner) }
     }
 
     func changed(_ session: String) async {
@@ -138,6 +160,9 @@ public final class ServersModel {
     private func apply(_ new: AgentServers, to session: String, _ number: Int) {
         guard number > taken[session, default: 0] else { return }
         taken[session] = number
+        var new = new
+        // An agent cannot work with a desktop, so none is saved.
+        if session == Self.savedOwner { new.protocols.removeAll { $0 == "rdp" } }
         // What a row could not do was said of the server as it was.
         for old in views[session]?.servers ?? [] {
             let now = new.servers.first { $0.id == old.id }
@@ -328,9 +353,16 @@ public final class ServersModel {
     }
 
     public func askToRemove(_ server: AgentServer, of session: String) {
-        let gone = server.hasSecret
+        var gone = server.hasSecret
             ? "Its \(server.auth == "key_file" ? "passphrase" : "password") is deleted."
             : "The agent can no longer reach it by this name."
+        if session == Self.savedOwner {
+            if !server.hasSecret { gone = "No routine can use it any more." }
+            let used = store?.routines.using(server.id) ?? []
+            if !used.isEmpty {
+                gone += " Used by the \(used.count == 1 ? "routine" : "routines") \(used.joined(separator: ", ")): the next run needs you."
+            }
+        }
         let id = server.id
         question = ServerQuestion(session: session, question: ConfirmationQuestion(title: "Remove \(CopyText.visible(server.name))?", message: gone, buttons: [
             ConfirmationButton(title: "Remove", role: .destructive) { [weak self] in Task { await self?.remove(id, of: session) } },

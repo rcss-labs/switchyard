@@ -6,6 +6,7 @@
 
 pub mod account;
 pub mod attach;
+pub mod boards;
 pub mod branches;
 pub mod bundle;
 pub mod calendar;
@@ -42,6 +43,7 @@ pub mod watch;
 
 pub use account::*;
 pub use attach::*;
+pub use boards::*;
 pub use branches::*;
 pub use bundle::*;
 pub use calendar::*;

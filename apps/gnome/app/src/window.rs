@@ -3,6 +3,7 @@
 use crate::agent::AgentView;
 use crate::answering::Answering;
 use crate::answering::Outcome;
+use crate::boards_page::BoardsPage;
 use crate::ctx::*;
 use crate::dialogs;
 use crate::disconnected::DisconnectedView;
@@ -16,6 +17,7 @@ use crate::notify::{Desktop, Notifications};
 use crate::plainterm::PlainTerminals;
 use crate::plan::PlanView;
 use crate::questions_page::QuestionsPage;
+use crate::routines_page::RoutinesPage;
 use crate::search_page::SearchPage;
 use crate::settings::SettingsView;
 use crate::sidebar::{Selection, Sidebar};
@@ -63,6 +65,8 @@ pub struct MainWindow {
     inbox: Rc<InboxView>,
     questions: Rc<QuestionsPage>,
     plan: Rc<PlanView>,
+    boards: Rc<BoardsPage>,
+    routines: Rc<RoutinesPage>,
     timeline: Rc<TimelineView>,
     logs: Rc<LogReader>,
     tunnels: Rc<TunnelsCard>,
@@ -185,7 +189,9 @@ impl MainWindow {
         let questions = QuestionsPage::new(ctx.clone(), answering.clone());
         questions.attach_keys(&window);
         let plan = PlanView::new(ctx.clone(), answering.clone());
+        let boards = BoardsPage::new(ctx.clone());
         let timeline = TimelineView::new(ctx.clone());
+        let routines = RoutinesPage::new(ctx.clone());
         let logs = LogReader::new(ctx.clone(), answering.clone());
         let tunnels = TunnelsCard::new(ctx.clone(), answering.clone());
         machine.add_card(&tunnels.root);
@@ -210,6 +216,8 @@ impl MainWindow {
         stack.add_named(&agent.root, Some("agent"));
         stack.add_named(&questions.root, Some("questions"));
         stack.add_named(&plan.root, Some("plan"));
+        stack.add_named(&boards.root, Some("boards"));
+        stack.add_named(&routines.root, Some("routines"));
         stack.add_named(&timeline.root, Some("timeline"));
         stack.add_named(&logs.root, Some("logs"));
         stack.add_named(&settings.root, Some("settings"));
@@ -340,6 +348,8 @@ impl MainWindow {
             inbox,
             questions,
             plan,
+            boards,
+            routines,
             timeline,
             logs,
             tunnels,
@@ -548,6 +558,12 @@ impl MainWindow {
                 self.extensions.show_files();
             }
             UiCommand::OpenPlan => self.select(Selection::Plan, None),
+            UiCommand::OpenBoards => self.select(Selection::Boards, None),
+            UiCommand::OpenRoutines => self.select(Selection::Routines, None),
+            UiCommand::OpenRoutine(name) => {
+                self.select(Selection::Routines, None);
+                self.routines.show_proposal(&name);
+            }
             UiCommand::OpenTimeline => self.select(Selection::Timeline, None),
             UiCommand::OpenLogs => self.select(Selection::Logs, None),
             UiCommand::ReadLog(path, host) => {
@@ -656,6 +672,8 @@ impl MainWindow {
             Selection::Usage => SavedSelection::Usage,
             Selection::Machine => SavedSelection::Machine,
             Selection::Plan => SavedSelection::Plan,
+            Selection::Boards => SavedSelection::Boards,
+            Selection::Routines => SavedSelection::Routines,
             Selection::Timeline => SavedSelection::Timeline,
             Selection::Logs => SavedSelection::Logs,
             Selection::Search => SavedSelection::Search,
@@ -806,6 +824,8 @@ impl MainWindow {
             SavedSelection::Inbox => Selection::Inbox,
             SavedSelection::Questions => Selection::Questions,
             SavedSelection::Plan => Selection::Plan,
+            SavedSelection::Boards => Selection::Boards,
+            SavedSelection::Routines => Selection::Routines,
             SavedSelection::Timeline => Selection::Timeline,
             SavedSelection::Logs => Selection::Logs,
             SavedSelection::Agent { id } => Selection::Agent(id),
@@ -1385,7 +1405,33 @@ impl MainWindow {
                 self.sidebar.set_selection(&selection);
             }
         }
+        // The page goes with the last board; settings that are not read yet say nothing.
+        let gone = !state.has(switchyard_proto::CAPABILITY_JIRA_BOARDS)
+            || (state.settings.is_some() && !app_core::boards::supported(&state));
+        if selection == Selection::Boards && state.loaded_once && gone {
+            selection = Selection::Inbox;
+            *self.selection.borrow_mut() = selection.clone();
+            self.sidebar.set_selection(&selection);
+        }
+        if selection == Selection::Routines
+            && state.loaded_once
+            && !state.has(switchyard_proto::CAPABILITY_ROUTINES)
+        {
+            selection = Selection::Inbox;
+            *self.selection.borrow_mut() = selection.clone();
+            self.sidebar.set_selection(&selection);
+        }
+        self.boards
+            .set_shown(selection == Selection::Boards && there);
         match selection {
+            Selection::Boards => {
+                self.boards.refresh(&state);
+                self.show_page("boards", "Jira boards", "");
+            }
+            Selection::Routines => {
+                self.routines.refresh(&state);
+                self.show_page("routines", "Routines", "");
+            }
             Selection::Inbox => {
                 self.inbox.refresh(&state);
                 self.show_page(
@@ -1514,7 +1560,8 @@ impl MainWindow {
                 .as_ref()
                 .is_some_and(|id| self.agent.shows_pull_of(id));
         }
-        if looking {
+        // A proposal is not said on the agent's page.
+        if looking && notice.kind != NoticeKind::RoutineProposed {
             return;
         }
         let connector = (notice.kind == switchyard_proto::NoticeKind::ConnectorRefused)

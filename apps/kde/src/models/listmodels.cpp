@@ -1,4 +1,5 @@
 #include "models/question.h"
+#include "models/copies.h" // shownText
 #include "listmodels.h"
 
 #include <QJsonArray>
@@ -42,7 +43,7 @@ int groupOrder(const QString &group)
 namespace AgentRole {
 enum { Id = Qt::UserRole + 1, Name, Agent, Host, WorkspaceKind, Branch, State, StateLabel, Group, WaitingReason,
        SourceItemId, PrUrl, IsScratch, Path, WaitingWords, FinishedTurn, Pinned, RepoPath, ProjectColor, Account, Running, FilesSeen,
-       ProgressLine, ProgressDone, ProgressTotal, WorkingSince, Circling, FailureReason, SinceAt, AllEngines };
+       ProgressLine, ProgressDone, ProgressTotal, WorkingSince, Circling, FailureReason, SinceAt, AllEngines, Routine };
 }
 
 bool AgentTraits::before(const Session &a, const Session &b)
@@ -64,7 +65,7 @@ QHash<int, QByteArray> AgentTraits::roles()
             {AgentRole::ProgressLine, "progressLine"}, {AgentRole::ProgressDone, "progressDone"}, {AgentRole::ProgressTotal, "progressTotal"},
             {AgentRole::WorkingSince, "workingSince"}, {AgentRole::Circling, "circling"},
             {AgentRole::FailureReason, "failureReason"}, {AgentRole::SinceAt, "sinceAt"},
-            {AgentRole::AllEngines, "allEngines"}};
+            {AgentRole::AllEngines, "allEngines"}, {AgentRole::Routine, "routine"}};
 }
 QVariant AgentTraits::data(const Session &s, int role)
 {
@@ -106,6 +107,7 @@ QVariant AgentTraits::data(const Session &s, int role)
         const QDateTime at = s.question && s.question->askedAt.isValid() ? s.question->askedAt : s.lastEventAt;
         return at.isValid() ? double(at.toMSecsSinceEpoch()) : 0.0;
     }
+    case AgentRole::Routine: return s.routine ? shownText(s.routine->name) : QString();
     case Qt::DisplayRole: return s.name;
     }
     return {};
@@ -165,7 +167,10 @@ QVariant InboxTraits::data(const SourceItem &s, int role)
     }
     case InboxRole::ChipTone: return s.detail.value("chips").toArray().first().toObject().value("tone").toString("neutral");
     case InboxRole::DigestState: return s.detail.value("digest").toObject().value("state").toString();
-    case InboxRole::Preview: return markdownPreview(s.body);
+    case InboxRole::Preview:
+        // A run has no text; one of somebody else says whose it is (its second chip).
+        if (s.source == SourceKind::Yumdrake) return s.detail.value("chips").toArray().at(1).toObject().value("text").toString();
+        return markdownPreview(s.body);
     case InboxRole::ReadableId: return readableId(s);
     case Qt::DisplayRole: return s.title;
     }

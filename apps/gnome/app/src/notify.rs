@@ -204,6 +204,9 @@ impl Notifications {
             && notice.connector.as_deref() == Some("calendar");
         let default = if calendar {
             Some(("open-calendar", None))
+        } else if notice.kind == NoticeKind::RoutineProposed {
+            // The title is the routine's name; the session is that of the agent that proposes.
+            Some(("open-routine", Some(notice.title.to_variant())))
         } else if notice.kind == NoticeKind::HoldSummary {
             Some(("open-waiting", None))
         } else if matches!(

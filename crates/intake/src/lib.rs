@@ -11,6 +11,7 @@ pub mod finish;
 pub mod github;
 pub mod http;
 pub mod jira;
+pub mod jira_boards;
 pub mod markdown;
 pub mod mrkdwn;
 pub mod obsidian;

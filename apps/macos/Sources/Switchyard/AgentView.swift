@@ -116,6 +116,9 @@ private struct HeaderRow: View {
                 Badge(text: session.agent.label, systemImage: "sparkle")
                 Badge(text: session.host, systemImage: session.host == localHostName ? "laptopcomputer" : "server.rack")
             }
+            if let routine = session.routine {
+                Badge(text: CopyText.visible(routine.name), systemImage: "repeat").help("Started by the routine of this name")
+            }
             StateChip(session: session).fixedSize()
             Spacer(minLength: 8)
             ForEach(ExternalLinks.links(for: session, items: store.inbox, jiraBaseUrl: store.settings.jiraBaseUrl, yumdrakeUrl: store.settings.yumdrakeUrl), id: \.url) { link in

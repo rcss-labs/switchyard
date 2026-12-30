@@ -8,7 +8,9 @@ ColumnLayout {
     signal newAgentRequested()
     signal inboxRequested()
     signal questionsRequested()
+    signal boardsRequested()
     signal planRequested()
+    signal routinesRequested()
     function focusSearch() { search.forceActiveFocus() }
     readonly property bool onPage: app.selectedAgentId === "" && app.shells.selected === ""
     spacing: 2
@@ -56,6 +58,14 @@ ColumnLayout {
         onClicked: nav.inboxRequested()
     }
     NavRow {
+        objectName: "boardsRow"
+        visible: app.boards.listed
+        icon.name: "view-grid"
+        text: "Jira boards"
+        on: nav.section === "boards" && nav.onPage
+        onClicked: nav.boardsRequested()
+    }
+    NavRow {
         objectName: "questionsRow"
         visible: app.questions.count > 0 || on
         icon.name: "help-contextual"
@@ -77,5 +87,17 @@ ColumnLayout {
         loud: true
         on: nav.section === "plan" && nav.onPage
         onClicked: nav.planRequested()
+    }
+    NavRow {
+        objectName: "routinesRow"
+        visible: app.routines.supported
+        icon.name: "media-playlist-repeat"
+        text: "Routines"
+        /// What an agent proposed and waits for a yes or a no.
+        count: app.routines.proposals > 0 ? app.routines.proposals : ""
+        countName: "routineProposals"
+        loud: true
+        on: nav.section === "routines" && nav.onPage
+        onClicked: nav.routinesRequested()
     }
 }

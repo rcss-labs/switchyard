@@ -43,6 +43,7 @@ AppController::AppController(QObject *parent)
                 [this](const QString &id) { return m_agents.find(id); }),
       m_connectorCards([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                        [this] { return m_client.socketPath(); }),
+      m_boards([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_hold([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_calendar([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                  [this] { return m_client.socketPath(); }, &m_hold),
@@ -115,9 +116,20 @@ AppController::AppController(QObject *parent)
       m_account([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
       m_bundles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }, [this](const QString &id) { return sy::hasDialog(session(id)); }),
       m_servers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
+      m_connections([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }, nullptr, true),
+      m_routines([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                 {&m_connections,
+                  [](const QString &wire) { const auto kind = sy::agent_kinds::all(); for (const auto &k : kind) if (k.wire == wire) return k.name; return wire; },
+                  [this](const QString &id) { return m_agents.find(id).has_value(); },
+                  [this] { return m_settings.scratchRoot; },
+                  [this] { return toWire(m_settings.defaultAgent); }}),
       m_telemetry([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); })
 {
     connect(&m_telemetry, &TelemetryController::stored, this, &AppController::applySettings);
+    // A run links to its agent only while the agent is there.
+    connect(&m_agents, &QAbstractItemModel::modelReset, &m_routines, &sy::RoutinesController::rebuild);
+    connect(&m_agents, &QAbstractItemModel::rowsInserted, &m_routines, &sy::RoutinesController::rebuild);
+    connect(&m_agents, &QAbstractItemModel::rowsRemoved, &m_routines, &sy::RoutinesController::rebuild);
     // What was typed for a sign that is over stays; only the note that something was sent goes with it.
     connect(&m_circles, &CirclesController::ended, this, [this](const QString &id) {
         const QString key = "circles:" + id;
@@ -156,6 +168,32 @@ AppController::AppController(QObject *parent)
     connect(&m_connectorCards, &ConnectorsController::loadFailed, this, [this](const QString &message) { setLoadError(QStringLiteral("connectors"), message); });
     connect(&m_connectorCards, &ConnectorsController::failed, this, &AppController::errorMessage);
     connect(&m_connectorCards, &ConnectorsController::copyRequested, this, [](const QString &text) { QGuiApplication::clipboard()->setText(text); });
+    // Jira boards: the page is offered while Core has them and one is chosen, and is read only while it is on screen.
+    connect(this, &AppController::settingsChanged, this, [this] {
+        m_boards.setChosen(m_settings.received.value("jira_boards").toArray());
+        if (m_section == QLatin1String("boards") && m_boards.supported() && !m_boards.listed()) setSection(QStringLiteral("inbox"));
+    });
+    const auto boardsShown = [this] { m_boards.setShown(m_windowShown && pageShown() && m_section == QLatin1String("boards")); };
+    connect(this, &AppController::windowShownChanged, this, boardsShown);
+    connect(this, &AppController::selectedAgentChanged, this, boardsShown);
+    connect(&m_shells, &PlainTerminals::selectedChanged, this, boardsShown);
+    connect(this, &AppController::viewChanged, this, boardsShown);
+    connect(&m_boards, &BoardsController::agentRequested, this, [this](const QString &id) { openAgent(id, QStringLiteral("terminal")); });
+    // An agent of a Jira ticket came, changed its state or went: the cards say which tickets have one.
+    const auto ticketAgents = [this] {
+        QStringList now;
+        for (const Session &s : m_agents.all())
+            if (s.sourceItemId.startsWith(QLatin1String("jira:"))) now << s.id + ' ' + QString::number(int(s.state));
+        now.sort();
+        if (const QString joined = now.join(','); joined != m_ticketAgents) {
+            m_ticketAgents = joined;
+            m_boards.boardsChanged();
+        }
+    };
+    connect(&m_agents, &QAbstractItemModel::dataChanged, this, ticketAgents);
+    connect(&m_agents, &QAbstractItemModel::rowsInserted, this, ticketAgents);
+    connect(&m_agents, &QAbstractItemModel::rowsRemoved, this, ticketAgents);
+    connect(&m_agents, &QAbstractItemModel::modelReset, this, ticketAgents);
     // Calendar and held notifications
     connect(this, &AppController::settingsChanged, this, [this] { m_calendar.setSettings(m_settings.received.value("calendar").toObject()); });
     connect(&m_calendar, &Calendar::openRequested, this, [this](const QString &url) { m_opener->openUrl(QUrl(url)); });
@@ -230,6 +268,8 @@ AppController::AppController(QObject *parent)
         m_timeline.setSupported(m_client.hasCapability(QStringLiteral("timeline")));
         m_tunnels.setSupported(m_client.hasCapability(QStringLiteral("tunnels")));
         m_logReader.setSupported(m_client.hasCapability(QStringLiteral("logs")));
+        m_boards.setSupported(m_client.hasCapability(QStringLiteral("jira_boards")));
+        if (!m_boards.supported() && m_section == QLatin1String("boards")) setSection(QStringLiteral("inbox"));
         if ((m_section == QLatin1String("timeline") && !m_timeline.supported()) || (m_section == QLatin1String("logs") && !m_logReader.supported()))
             setSection(QStringLiteral("inbox"));
         if (!m_plan.supported() && m_section == QLatin1String("plan")) setSection(QStringLiteral("inbox")); // an older Core has no such screen
@@ -245,6 +285,10 @@ AppController::AppController(QObject *parent)
         m_bundles.setSupported(m_client.hasCapability(QStringLiteral("bundles")));
         m_servers.setDatabases(m_client.hasCapability(QStringLiteral("databases")));
         m_servers.setSupported(m_client.hasCapability(QStringLiteral("servers")));
+        m_connections.setDatabases(m_client.hasCapability(QStringLiteral("databases")));
+        m_connections.setSupported(m_client.hasCapability(QStringLiteral("saved_servers")));
+        m_routines.setSupported(m_client.hasCapability(QStringLiteral("routines")));
+        if (!m_routines.supported() && m_section == QLatin1String("routines")) setSection(QStringLiteral("inbox"));
         m_hold.setSupported(m_client.hasCapability(QStringLiteral("hold")));
         m_calendar.setSupported(m_client.hasCapability(QStringLiteral("calendar")));
         m_telemetry.setSupported(m_client.hasCapability(QStringLiteral("telemetry")));
@@ -475,6 +519,17 @@ void AppController::showWaiting()
     const auto show = [this] {
         leaveForPage();
         setSection(QStringLiteral("questions"));
+    };
+    if (m_toolFiles.dirty()) requestLeave(show);
+    else show();
+}
+
+void AppController::showRoutine(const QString &name)
+{
+    const auto show = [this, name] {
+        leaveForPage();
+        setSection(QStringLiteral("routines"));
+        m_routines.focus(name);
     };
     if (m_toolFiles.dirty()) requestLeave(show);
     else show();
@@ -712,6 +767,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     create->id = typed;
     create->shortcut = QStringLiteral("Ctrl+N");
     action("questions", "Questions");
+    if (m_boards.listed()) action("boards", "Jira boards");
     if (m_plan.supported()) action("plan", "Plan");
     if (m_timeline.supported()) action("timeline", "Timeline");
     if (m_logReader.supported()) action("logs", "Open a log\u2026");
@@ -724,6 +780,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
         for (const QString &path : std::as_const(projects))
             add("Do", "teach", path, QStringLiteral("What agents should know: %1").arg(path.section('/', -1))).note = path;
     }
+    if (m_routines.supported()) action("routines", "Routines");
     if (m_copies.supported()) action("disk", "Free disk space");
     if (m_branches.supported()) action("branches", "Branches of all agents");
     action("refresh", "Refresh Inbox");
@@ -807,6 +864,12 @@ void AppController::onEvent(const Event &event)
     case Event::Type::ServersChanged:
         m_servers.serversChanged(event.data.value("session_id").toString());
         break;
+    case Event::Type::SavedServersChanged:
+        m_connections.reload();
+        break;
+    case Event::Type::RoutinesChanged:
+        m_routines.reload();
+        break;
     case Event::Type::TunnelsChanged:
         m_tunnels.tunnelsChanged();
         break;
@@ -815,6 +878,9 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::LogFilterChanged:
         m_logReader.filterChanged(event.data.value("id").toString(), event.data.value("filter").toObject());
+        break;
+    case Event::Type::BoardsChanged:
+        m_boards.boardsChanged();
         break;
     case Event::Type::PlanChanged:
         m_plan.planChanged();
@@ -1111,6 +1177,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     // Work or an open dialog: a switch then asks when (docs/api.md "Switching the engine").
     m["atWork"] = s.state == SessionState::Running || s.question || s.waitingReason == WaitingReason::Terminal;
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;
+    m["routine"] = s.routine ? sy::shownText(s.routine->name) : QString();
     m["path"] = s.path;
     m["otherAgentsNote"] = sy::otherAgentsLine(s.otherAgents);
     m["openedByNote"] = sy::openedByLine(s);

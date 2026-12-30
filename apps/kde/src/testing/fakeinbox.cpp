@@ -263,6 +263,7 @@ void FakeDaemon::seedYumdrake()
     run.detail = object(kRun);
     inbox.insert(run.id, run);
     settings.yumdrakeUrl = "https://yum.example.com";
+    settings.yumdrakeEveryone = false; // a Core that has the choice
     if (!settings.enabledSources.contains(SourceKind::Yumdrake)) settings.enabledSources << SourceKind::Yumdrake;
     for (const char *name : {"yumdrake", "yumdrake_agents"}) {
         connectors.insert(name, connectorEntry(name, "connected"));

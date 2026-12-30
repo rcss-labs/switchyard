@@ -4,20 +4,22 @@ import Observation
 /// The pages of Settings, in the order of the side menu. The raw value is the name that is shown and stored.
 public enum SettingsPage: String, CaseIterable, Identifiable, Hashable, Sendable {
     case general = "General", sources = "Sources", agents = "Agents", repositories = "Repositories"
-    case credentials = "Credentials", hosts = "Hosts", finish = "Finishing work", templates = "Templates"
+    case connections = "Connections", credentials = "Credentials", hosts = "Hosts", finish = "Finishing work", templates = "Templates"
     case obsidian = "Obsidian export", telemetry = "Telemetry", disk = "Disk"
 
     public var id: String { rawValue }
 
     /// Templates, Telemetry and Disk are not offered by a Core that cannot do them; `templates` is nil until Core has answered.
-    public static func shown(templates: Bool?, disk: Bool, telemetry: Bool = false) -> [SettingsPage] {
-        allCases.filter { ($0 != .templates || templates != false) && ($0 != .disk || disk) && ($0 != .telemetry || telemetry) }
+    public static func shown(templates: Bool?, disk: Bool, telemetry: Bool = false, connections: Bool = false) -> [SettingsPage] {
+        allCases.filter {
+            ($0 != .templates || templates != false) && ($0 != .disk || disk) && ($0 != .telemetry || telemetry) && ($0 != .connections || connections)
+        }
     }
 
     /// The page a stored name opens. Also a name from before a page was renamed.
-    public static func chosen(_ name: String, templates: Bool?, disk: Bool, telemetry: Bool = false) -> SettingsPage {
+    public static func chosen(_ name: String, templates: Bool?, disk: Bool, telemetry: Bool = false, connections: Bool = false) -> SettingsPage {
         let page = name == "Finish defaults" ? .finish : SettingsPage(rawValue: name) ?? .general
-        return shown(templates: templates, disk: disk, telemetry: telemetry).contains(page) ? page : .general
+        return shown(templates: templates, disk: disk, telemetry: telemetry, connections: connections).contains(page) ? page : .general
     }
 
     /// The page `by` rows further down the menu, or the last one in that direction.

@@ -2,6 +2,7 @@
 //! Hosts, Finish defaults and Obsidian export. Every page reads and writes through Core's API.
 
 use crate::aws_card::AwsCard;
+use crate::boards_setting::BoardsSetting;
 use crate::calendar_card::CalendarCard;
 use crate::connectors::{field_box, field_entry, jql_test, plain, show_button, CardView};
 use crate::ctx::{on_main, signature, Ctx, SettingsPage};
@@ -61,6 +62,8 @@ pub struct SettingsView {
     templates: Rc<crate::templates_page::TemplatesPage>,
     /// Built once too: it keeps what is open on it.
     disk: Rc<crate::copies::DiskPage>,
+    /// The saved connections: the list of an agent's servers, given another owner. Built once.
+    connections: Rc<crate::servers_tab::ServersTab>,
     /// The pages the drop-down lists now.
     listed: RefCell<Vec<SettingsPage>>,
 }
@@ -69,8 +72,12 @@ pub struct SettingsView {
 struct SourcesLive {
     switches: Vec<(SourceKind, adw::SwitchRow)>,
     jql: adw::EntryRow,
+    /// Only for a Core with Jira boards.
+    boards: Option<Rc<BoardsSetting>>,
     /// What "Test" found.
     found: adw::PreferencesRow,
+    /// Whose failed runs; only for a Core that has the setting.
+    everyone: Option<adw::ComboRow>,
     base: Rc<RefCell<Settings>>,
 }
 
@@ -100,9 +107,23 @@ impl SourcesLive {
                 }
             }
         }
+        if let Some(row) = &self.everyone {
+            if base.yumdrake_everyone != now.yumdrake_everyone
+                && row.selected() == u32::from(base.yumdrake_everyone)
+            {
+                row.set_selected(u32::from(now.yumdrake_everyone));
+                base.yumdrake_everyone = now.yumdrake_everyone;
+            }
+        }
         if base.jira_jql != now.jira_jql && self.jql.text() == base.jira_jql {
             self.jql.set_text(&now.jira_jql);
             base.jira_jql = now.jira_jql.clone();
+        }
+        if let Some(boards) = &self.boards {
+            if base.jira_boards != now.jira_boards && boards.chosen() == base.jira_boards {
+                boards.set(&now.jira_boards);
+                base.jira_boards = now.jira_boards.clone();
+            }
         }
     }
 }
@@ -344,10 +365,10 @@ impl SettingsView {
         tab_holder.append(&strip);
         tab_holder.append(&dropdown);
         tab_bin.set_child(Some(&tab_holder));
-        // All ten tabs are about 969 px wide: below 1000 px they become a drop-down.
+        // All eleven tabs are about 1083 px wide: below 1100 px they become a drop-down.
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            1000.0,
+            1099.0,
             adw::LengthUnit::Px,
         ));
         narrow.add_setter(&strip, "visible", Some(&false.to_value()));
@@ -365,6 +386,10 @@ impl SettingsView {
 
         let disk = crate::copies::DiskPage::new(ctx.clone());
         stack.add_named(&disk.root, Some("disk"));
+
+        let connections = crate::servers_tab::ServersTab::new(ctx.clone());
+        connections.set_agent(SAVED_OWNER);
+        stack.add_named(&connections.root, Some("connections"));
 
         let view = Rc::new(SettingsView {
             root,
@@ -388,6 +413,7 @@ impl SettingsView {
             limits_live: RefCell::new(None),
             templates,
             disk,
+            connections,
             listed: RefCell::default(),
         });
         view.offer(&view.ctx.controller.snapshot());
@@ -422,6 +448,12 @@ impl SettingsView {
     }
 
     /// The page with the card of `service`, with the keyboard on it.
+    #[cfg(test)]
+    pub(crate) fn board_dialog(&self) -> Option<adw::Dialog> {
+        let live = self.sources_live.borrow();
+        live.as_ref()?.boards.as_ref()?.dialog()
+    }
+
     pub fn show_connector(self: &Rc<Self>, service: Service) {
         self.show_page(connector_page(service));
         let weak = Rc::downgrade(self);
@@ -465,6 +497,12 @@ impl SettingsView {
         } else {
             page
         };
+        let saved = state.has(CAPABILITY_SAVED_SERVERS);
+        let page = if page == SettingsPage::Connections && connected && !saved {
+            SettingsPage::General
+        } else {
+            page
+        };
         self.current.set(page);
         if page == SettingsPage::Agents {
             self.ctx.controller.load_programs();
@@ -500,6 +538,11 @@ impl SettingsView {
             self.disk.refresh(&state);
             return;
         }
+        if page == SettingsPage::Connections {
+            self.stack.set_visible_child_name("connections");
+            self.connections.refresh(&state);
+            return;
+        }
         let content = match page {
             SettingsPage::General => self.general(&state),
             SettingsPage::Sources => self.sources(&state),
@@ -509,7 +552,7 @@ impl SettingsView {
             SettingsPage::FinishDefaults => self.finish_defaults(&state),
             SettingsPage::Obsidian => self.obsidian(&state),
             SettingsPage::Telemetry => self.telemetry(&state),
-            SettingsPage::Templates | SettingsPage::Disk => return,
+            SettingsPage::Templates | SettingsPage::Disk | SettingsPage::Connections => return,
         };
         if let Some(old) = self.stack.child_by_name("page") {
             self.stack.remove(&old);
@@ -553,6 +596,7 @@ impl SettingsView {
                 state.connect_supported,
                 state.has(switchyard_proto::CAPABILITY_AWS_INBOX),
                 state.has(switchyard_proto::CAPABILITY_CALENDAR),
+                state.has(switchyard_proto::CAPABILITY_JIRA_BOARDS),
             )),
             SettingsPage::General if app_core::search::supported(&state.capabilities) => {
                 signature(&"search")
@@ -582,6 +626,14 @@ impl SettingsView {
         }
         if self.current.get() == SettingsPage::Templates {
             return self.templates.refresh(state);
+        }
+        if self.current.get() == SettingsPage::Connections {
+            if matches!(state.connection, Connection::Connected { .. })
+                && !state.has(CAPABILITY_SAVED_SERVERS)
+            {
+                return self.show_page(SettingsPage::General);
+            }
+            return self.connections.refresh(state);
         }
         // A Core without it has no such page.
         if self.current.get() == SettingsPage::Telemetry
@@ -645,6 +697,17 @@ impl SettingsView {
         self.save_settings_bar_with_agent(column, base, || None, collect);
     }
 
+    /// The same, and `refused` runs when Core refuses the save, so that a choice can show its old value.
+    fn save_settings_bar_refusing(
+        self: &Rc<Self>,
+        column: &gtk::Box,
+        base: Rc<RefCell<Settings>>,
+        collect: impl Fn(&mut Settings) + 'static,
+        refused: impl Fn() + 'static,
+    ) {
+        self.save_settings_bar_full(column, base, || None, collect, refused);
+    }
+
     /// The same, for a page where a default agent is chosen: `picked` is the choice that changed.
     fn save_settings_bar_with_agent(
         self: &Rc<Self>,
@@ -652,6 +715,17 @@ impl SettingsView {
         base: Rc<RefCell<Settings>>,
         picked: impl Fn() -> Option<Kind> + 'static,
         collect: impl Fn(&mut Settings) + 'static,
+    ) {
+        self.save_settings_bar_full(column, base, picked, collect, || {});
+    }
+
+    fn save_settings_bar_full(
+        self: &Rc<Self>,
+        column: &gtk::Box,
+        base: Rc<RefCell<Settings>>,
+        picked: impl Fn() -> Option<Kind> + 'static,
+        collect: impl Fn(&mut Settings) + 'static,
+        refused: impl Fn() + 'static,
     ) {
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         bar.set_halign(gtk::Align::End);
@@ -669,6 +743,7 @@ impl SettingsView {
         column.append(&bar);
         let ctx = self.ctx.clone();
         let collect = Rc::new(collect);
+        let refused = Rc::new(refused);
         let view = Rc::downgrade(self);
         save.connect_clicked(move |button| {
             let aws = view.upgrade().and_then(|v| v.aws_card.borrow().clone());
@@ -679,6 +754,7 @@ impl SettingsView {
             button.set_sensitive(false);
             status.set_text("");
             let (button, status, base) = (button.clone(), status.clone(), base.clone());
+            let refused = refused.clone();
             let ctx = ctx.clone();
             if let Some(card) = &aws {
                 let status = status.downgrade();
@@ -707,7 +783,10 @@ impl SettingsView {
                                 *base.borrow_mut() = draft;
                                 status.set_text("Saved");
                             }
-                            Err(e) => status.set_text(&e.user_message()),
+                            Err(e) => {
+                                refused();
+                                status.set_text(&e.user_message());
+                            }
                         }
                     },
                 );
@@ -1031,6 +1110,7 @@ impl SettingsView {
         card_of(Service::Github, SourceKind::Github);
         let slack = card_of(Service::Slack, SourceKind::Slack);
 
+        let mut everyone = None;
         // Only for a Core that knows Yumdrake.
         if state.has(switchyard_proto::CAPABILITY_YUMDRAKE) {
             let yumdrake = group(Service::Yumdrake.title(), "");
@@ -1047,6 +1127,20 @@ impl SettingsView {
             );
             runs.set_widget_name("sy-source-yumdrake");
             yumdrake.add(&runs);
+            // Only for a Core that has the setting: an older one would be sent a field it does not know.
+            if state.yumdrake_everyone_known {
+                let row = combo_row(
+                    "Whose failed runs",
+                    &["Only my failures", "Failures from all users"],
+                    u32::from(s.yumdrake_everyone),
+                );
+                row.set_widget_name("sy-yumdrake-everyone");
+                row.set_sensitive(runs.is_active());
+                let follow = row.clone();
+                runs.connect_active_notify(move |switch| follow.set_sensitive(switch.is_active()));
+                yumdrake.add(&row);
+                everyone = Some(row);
+            }
             let help = dim_label(YUMDRAKE_HELP);
             help.set_wrap(true);
             help.set_margin_top(6);
@@ -1081,6 +1175,9 @@ impl SettingsView {
         jql.add_suffix(&test);
         jira.add(&jql);
         jira.add(&found);
+        let boards = state
+            .has(switchyard_proto::CAPABILITY_JIRA_BOARDS)
+            .then(|| BoardsSetting::new(&self.ctx, &self.root, &jira, &s.jira_boards));
 
         let emoji = entry_row("Trigger emoji", &s.slack_trigger_emoji);
         slack.add(&emoji);
@@ -1102,22 +1199,43 @@ impl SettingsView {
         *self.sources_live.borrow_mut() = Some(SourcesLive {
             switches: switches.clone(),
             jql: jql.clone(),
+            boards: boards.clone(),
             found: found.clone(),
+            everyone: everyone.clone(),
             base: base.clone(),
         });
         *self.cards.borrow_mut() = cards;
-        self.save_settings_bar(&column, base, move |s| {
-            // A source that has no switch here stays as it is.
-            let on = |kind: &SourceKind| {
-                let switch = switches.iter().find(|(k, _)| k == kind);
-                switch.map_or(s.enabled_sources.contains(kind), |(_, row)| row.is_active())
-            };
-            s.enabled_sources = SourceKind::ALL.iter().copied().filter(on).collect();
-            let query = query_or_default(jql.text().trim());
-            jql.set_text(&query);
-            s.jira_jql = query;
-            s.slack_trigger_emoji = emoji.text().trim().trim_matches(':').to_string();
-        });
+        let refused_row = everyone.clone();
+        let refused_base = base.clone();
+        let saved_row = everyone.clone();
+        self.save_settings_bar_refusing(
+            &column,
+            base,
+            move |s| {
+                if let Some(row) = &saved_row {
+                    s.yumdrake_everyone = row.selected() == 1;
+                }
+                // A source that has no switch here stays as it is.
+                let on = |kind: &SourceKind| {
+                    let switch = switches.iter().find(|(k, _)| k == kind);
+                    switch.map_or(s.enabled_sources.contains(kind), |(_, row)| row.is_active())
+                };
+                s.enabled_sources = SourceKind::ALL.iter().copied().filter(on).collect();
+                let query = query_or_default(jql.text().trim());
+                jql.set_text(&query);
+                s.jira_jql = query;
+                if let Some(boards) = &boards {
+                    s.jira_boards = boards.chosen();
+                }
+                s.slack_trigger_emoji = emoji.text().trim().trim_matches(':').to_string();
+            },
+            move || {
+                // Core refused the save: the choice shows the value that Core has.
+                if let Some(row) = &refused_row {
+                    row.set_selected(u32::from(refused_base.borrow().yumdrake_everyone));
+                }
+            },
+        );
         column
     }
 

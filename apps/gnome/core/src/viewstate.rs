@@ -15,6 +15,8 @@ pub enum SavedSelection {
     Inbox,
     Questions,
     Plan,
+    Boards,
+    Routines,
     Timeline,
     Logs,
     Agent {
@@ -208,6 +210,12 @@ pub fn resolve_selection(saved: Option<&SavedSelection>, state: &AppState) -> Sa
             fallback()
         }
         Some(SavedSelection::Logs) if !state.has(switchyard_proto::CAPABILITY_LOGS) => fallback(),
+        Some(SavedSelection::Boards) if !state.has(switchyard_proto::CAPABILITY_JIRA_BOARDS) => {
+            fallback()
+        }
+        Some(SavedSelection::Routines) if !state.has(switchyard_proto::CAPABILITY_ROUTINES) => {
+            fallback()
+        }
         Some(other) => other.clone(),
     }
 }

@@ -3,6 +3,7 @@
 
 mod aws_sample;
 mod fake_012;
+mod fake_boards;
 mod fake_calendar;
 mod fake_copies;
 mod fake_core;
@@ -10,6 +11,7 @@ mod fake_insight;
 mod fake_kinds;
 mod fake_plan;
 mod fake_pulls;
+mod fake_routines;
 mod fake_search;
 mod fake_servers;
 mod fake_switch;
@@ -25,6 +27,7 @@ mod workers_sample;
 
 pub use aws_sample::{aws_items, aws_profiles, enable_aws};
 pub use fake_012::{sample_later, FakeLater};
+pub use fake_boards::{enable_boards, FakeBoards};
 pub use fake_calendar::{enable_calendar, FakeCalendar};
 pub use fake_copies::{enable_copies, FakeCopies};
 pub use fake_core::{
@@ -34,6 +37,7 @@ pub use fake_insight::{enable_insight, FakeInstruments};
 pub use fake_kinds::{enable_kinds, found, FakeKinds};
 pub use fake_plan::{busy_plan, sample_plan};
 pub use fake_pulls::{sample_pull, FakePulls};
+pub use fake_routines::{enable_routines, routine, FakeRoutines, PROPOSED_AT};
 pub use fake_search::{FakeConversation, FakeSearch};
 pub use fake_servers::{
     changed_key_server, database_servers, enable_databases, enable_servers, no_servers,

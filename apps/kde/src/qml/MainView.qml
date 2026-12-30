@@ -28,6 +28,8 @@ Item {
     function openSettings(name) { leave(function() { if (name) app.settingsSection = name; app.selectAgent(""); app.section = "settings" }) }
     function openQuestions() { leave(function() { app.selectAgent(""); app.section = "questions" }) }
     function openInbox() { leave(function() { app.selectAgent(""); app.section = "inbox" }) }
+    function openRoutines() { leave(function() { app.selectAgent(""); app.section = "routines" }) }
+    function openBoards() { leave(function() { app.selectAgent(""); app.section = "boards" }) }
     function openPlan() { leave(function() { app.selectAgent(""); app.section = "plan" }) }
     function openTimeline() { leave(function() { app.selectAgent(""); app.section = "timeline" }) }
     function openLogs() { leave(function() { app.selectAgent(""); app.section = "logs" }) }
@@ -94,7 +96,9 @@ Item {
             onMachineRequested: view.openMachine()
             onLeftRunningRequested: { view.openMachine(); machine.toTop() }
             onSearchRequested: view.openSearch()
+            onBoardsRequested: view.openBoards()
             onPlanRequested: view.openPlan()
+            onRoutinesRequested: view.openRoutines()
             onTimelineRequested: view.openTimeline()
             onLogsRequested: view.openLogs()
             onAgentRequested: (id) => view.openAgentPage(id)
@@ -165,6 +169,16 @@ Item {
                 anchors.fill: parent
                 visible: view.connected && view.pageShown && view.section === "usage"
             }
+            RoutinesPage {
+                anchors.fill: parent
+                visible: view.connected && view.pageShown && view.section === "routines"
+                onOpenAgent: (id) => view.openAgentPage(id)
+            }
+            BoardsPage {
+                anchors.fill: parent
+                visible: view.connected && view.pageShown && view.section === "boards"
+                onOpenAgent: (id) => view.openAgentPage(id)
+            }
             PlanPage {
                 anchors.fill: parent
                 visible: view.connected && view.pageShown && view.section === "plan"
@@ -233,7 +247,9 @@ Item {
         else if (entry.kind === "questions") openQuestions()
         else if (entry.kind === "search") openSearch()
         else if (entry.kind === "branches") openBranches()
+        else if (entry.kind === "boards") openBoards()
         else if (entry.kind === "plan") openPlan()
+        else if (entry.kind === "routines") openRoutines()
         else if (entry.kind === "timeline") openTimeline()
         else if (entry.kind === "logs") openLogs()
         else if (entry.kind === "teach") openTeach(entry.id)

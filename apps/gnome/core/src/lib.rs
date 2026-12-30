@@ -6,6 +6,7 @@ pub mod api_types;
 pub mod asknotice;
 pub mod attach;
 pub mod aws;
+pub mod boards;
 // Calendar and held notifications
 pub mod calendar;
 pub mod circles;
@@ -70,5 +71,6 @@ pub mod files_seen;
 pub mod insight;
 #[cfg(test)]
 mod insight_words_tests;
+pub mod routines;
 pub mod running;
 pub mod toolbox;

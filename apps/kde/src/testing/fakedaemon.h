@@ -242,6 +242,29 @@ public:
     void serversChanged(const QString &session);
     void setServer(const QString &session, const QString &id, const QJsonObject &changes); // a null value removes a field
 
+    // routines.* (fakeroutines.cpp, docs/api.md "Routines"). `seedRoutines` adds the capabilities, the saved
+    // connections (the list of the owner "saved" above) and two routines. What the app sent is in the server's log.
+    void installRoutines();
+    void seedRoutines();
+    void routinesChanged();
+    QJsonArray routineList;
+    QMap<QString, QJsonArray> routineRuns; // by routine
+    std::optional<QPair<int, QString>> routineFailure;
+    QString routineProblem; // of routines.problem: routines.json could not be read
+
+    // boards.* (fakeboards.cpp, docs/api.md "Jira boards"). `seedBoards` adds the capability and chooses two invented
+    // boards. No Jira anywhere: a send only says what was asked, and the test moves it on with `setSend`.
+    void installBoards();
+    void seedBoards();
+    void boardsChanged(quint64 id);
+    /// Puts the send of this ticket in the board's column, or takes it out with an empty object; pushes boards_changed.
+    void setSend(quint64 board, const QString &key, const QJsonObject &send);
+    QList<QJsonObject> boardViews;                             // BoardView, in the order chosen
+    QList<QPair<QString, QJsonObject>> boardCalls;             // boards.send, retry, remove and refresh, as asked
+    bool boardSendDeferred = false;                            // holds the answer of boards.send until released
+    QString boardSendAgent;                                    // boards.send answers at once that this agent has it
+    int boardCount(const QString &method) const;
+
     // calendar.* and hold.* (fakecalendar.cpp, docs/api.md "Calendar and held notifications"), answered from the
     // fixtures of crates/proto. `seedCalendar` adds the capabilities. Nothing here goes to Google.
     void installCalendar();

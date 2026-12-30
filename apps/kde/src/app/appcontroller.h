@@ -24,8 +24,10 @@
 #include "models/engineswitch.h"
 #include "models/logreader.h"
 #include "models/plan.h"
+#include "models/boards.h"
 #include "models/timeline.h"
 #include "models/tunnels.h"
+#include "models/routines.h"
 #include "models/servers.h"
 #include "models/telemetry.h"
 #include "models/tell.h"
@@ -93,6 +95,8 @@ class AppController : public QObject {
     Q_PROPERTY(int hostCount READ hostCount NOTIFY configChanged)
     // The connector cards, their form, the JQL test and the Inbox rows.
     Q_PROPERTY(sy::ConnectorsController *connectors READ connectors CONSTANT)
+    /// Jira boards (docs/api.md, "Jira boards").
+    Q_PROPERTY(sy::BoardsController *boards READ boards CONSTANT)
     // Calendar and held notifications
     Q_PROPERTY(sy::Calendar *calendar READ calendar CONSTANT)
     Q_PROPERTY(sy::Hold *hold READ hold CONSTANT)
@@ -170,6 +174,8 @@ public:
     sy::QuestionsPage *questions() { return &m_questionsPage; }
     sy::WorkersController m_workers;
     sy::ConnectorsController m_connectorCards;
+    sy::BoardsController m_boards;
+    QString m_ticketAgents; ///< the agents of Jira tickets with their states, as the boards were last told
     sy::Hold m_hold;
     sy::Calendar m_calendar; // after m_hold, which it reads
     sy::QuestionsController m_questions;
@@ -312,6 +318,7 @@ public:
     QVariantMap usageToday() const { return m_usage; }
     int hostCount() const { return m_hosts.rowCount(); }
     sy::ConnectorsController *connectors() { return &m_connectorCards; }
+    sy::BoardsController *boards() { return &m_boards; }
     sy::Calendar *calendar() { return &m_calendar; }
     sy::Hold *hold() { return &m_hold; }
     /// "Waiting on me": where the summary of a hold leads.
@@ -440,6 +447,9 @@ public:
     Q_PROPERTY(sy::AccountController *account READ account CONSTANT)
     Q_PROPERTY(sy::BundlesController *bundles READ bundles CONSTANT)
     Q_PROPERTY(sy::ServersController *servers READ servers CONSTANT)
+    /// Settings, Connections, and the page Routines.
+    Q_PROPERTY(sy::ServersController *connections READ connections CONSTANT)
+    Q_PROPERTY(sy::RoutinesController *routines READ routines CONSTANT)
     Q_PROPERTY(sy::TelemetryController *telemetry READ telemetry CONSTANT)
     sy::BranchesController *branches() { return &m_branches; }
     sy::RunningController *running() { return &m_running; }
@@ -448,6 +458,10 @@ public:
     sy::AccountController *account() { return &m_account; }
     sy::BundlesController *bundles() { return &m_bundles; }
     sy::ServersController *servers() { return &m_servers; }
+    sy::ServersController *connections() { return &m_connections; }
+    sy::RoutinesController *routines() { return &m_routines; }
+    /// The page Routines at the routine of this name: where the notice of a proposal leads.
+    void showRoutine(const QString &name);
     sy::TelemetryController *telemetry() { return &m_telemetry; }
     Q_PROPERTY(sy::TeachController *teach READ teach CONSTANT)
     sy::TeachController *teach() { return &m_teach; }
@@ -570,6 +584,8 @@ private:
     sy::AccountController m_account;
     sy::BundlesController m_bundles;
     sy::ServersController m_servers;
+    sy::ServersController m_connections;
+    sy::RoutinesController m_routines;
     sy::TelemetryController m_telemetry;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
     QSet<QString> m_unsavedSettings;

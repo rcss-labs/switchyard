@@ -576,6 +576,34 @@ static void waitingSwitch(Harness &s, const AgentKind &agent, SwitchPhase phase,
     s.daemon.pushSession(session);
 }
 
+// ---- Jira boards ---------------------------------------------------------------------------------
+
+static void openBoards(Harness &s, bool seed = true)
+{
+    if (seed) s.daemon.seedBoards();
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    QTRY_VERIFY(shown(s, "boardsRow"));
+    click(s, "boardsRow");
+    QTRY_VERIFY(shown(s, "boardsPage"));
+    s.settle(400);
+}
+
+/// The item of this name, dragged by the pointer onto the middle of the other.
+static void drag(Harness &s, const QString &from, const QString &onto)
+{
+    auto *a = s.itemNamed(from), *b = s.itemNamed(onto);
+    QVERIFY2(a && b, qPrintable(from + " " + onto));
+    QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+    const QPoint start = a->mapToScene(QPointF(40, 12)).toPoint(), end = sceneRect(b).center();
+    auto *view = s.window->quickWidget();
+    QTest::mousePress(view, Qt::LeftButton, {}, start);
+    for (int i = 1; i <= 8; ++i) QTest::mouseMove(view, start + (end - start) * i / 8);
+    QTest::mouseRelease(view, Qt::LeftButton, {}, end);
+    s.settle();
+}
+
 class TstQml : public QObject {
     Q_OBJECT
 private slots:
@@ -587,6 +615,175 @@ private slots:
     void init() { g_qmlWarnings.clear(); }
     // The pointer is the process's, not the test's: left over a window's place, the next window has something hovered.
     void cleanup() { QCursor::setPos(-10000, -10000); }
+
+    // docs/api.md "Routines": no page without the capability; a proposal is approved only as it was shown, and never
+    // looks active before that.
+    void routinesAreShownOnlyWithTheirCapabilityAndAProposalIsApprovedAsShown()
+    {
+        {
+            Harness s;
+            QVERIFY(s.waitConnected());
+            s.settle(300);
+            QVERIFY(!shown(s, "routinesRow"));
+            s.openSettings("connections");
+            QVERIFY(!shown(s, "settingsTab-connections"));
+            QVERIFY(!shown(s, "connectionsPane"));
+        }
+        Harness s(true, false);
+        s.daemon.seedRoutines();
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "routinesRow"));
+        click(s, "routinesRow");
+        QTRY_VERIFY(shown(s, "routine_r2"));
+        s.shot(schemeName() + "-routines");
+        QVERIFY(!shown(s, "routineOn-r2") && !shown(s, "routineRunNow-r2"));
+        QCOMPARE(wordsOf(s, "routineStatus-r2"), QString("Proposed. It does not run until you approve it."));
+        // An agent's words are never markup.
+        QCOMPARE(wordsOf(s, "routineName-r2"), QString("Nightly <b>check</b>"));
+        QCOMPARE(s.itemNamed("routineName-r2")->property("textFormat").toInt(), int(Qt::PlainText));
+        // Not at once: a click meant for what stood there before approves nothing.
+        QTRY_VERIFY(s.itemNamed("routineApprove-r1")->isEnabled());
+        QVERIFY(press(s, "routineApprove-r1"));
+        QTRY_COMPARE(s.server.countOf("routines.approve"), 1);
+        for (const auto &[method, params] : s.server.requests())
+            if (method == "routines.approve") QCOMPARE(params, (QJsonObject{{"id", "r1"}, {"at", "2026-12-30T10:00:00.123456Z"}}));
+        QJsonObject changed = s.daemon.routineList.at(0).toObject();
+        QJsonObject proposal = changed.value("proposal").toObject();
+        proposal.insert("at", "2026-12-30T12:00:00Z");
+        changed.insert("proposal", proposal);
+        s.daemon.routineList.replace(0, changed);
+        s.daemon.routinesChanged();
+        QTRY_VERIFY(!s.itemNamed("routineApprove-r1")->isEnabled());
+
+        click(s, "routineNew");
+        QTRY_VERIFY(isOpen(s, "routineForm"));
+        write(s, "routineFormName", "Nightly");
+        write(s, "routineFormPrompt", "Look at the logs.");
+        QCOMPARE(wordsOf(s, "routineFormProblem"), QString());
+        s.shot(schemeName() + "-routines-form");
+        QVERIFY(press(s, "routineFormButtonsAccept"));
+        QTRY_COMPARE(s.server.countOf("routines.save"), 1);
+        QTRY_VERIFY(!isOpen(s, "routineForm"));
+
+        s.openSettings("connections");
+        QTRY_VERIFY(shown(s, "connectionsPane"));
+        QTRY_VERIFY(shown(s, "server_v1"));
+        QVERIFY(press(s, "serverRemove-v1"));
+        QTRY_VERIFY(isOpen(s, "connectionRemove"));
+        QVERIFY(wordsOf(s, "serverRemoveText").endsWith("Used by the routine Morning report: the next run needs you."));
+        closed(s, "connectionRemove");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // docs/api.md "Routines": the notice of a proposal is shown as others, and a click leads to it.
+    void theNoticeOfAProposedRoutineLeadsToIt()
+    {
+        Harness s(true, false);
+        QList<KNotification *> sent; // without a sender a test's notification is closed at once
+        s.window->setNotificationSender([&](KNotification *n) { sent << n; }, [](KNotification *) {});
+        s.daemon.seedRoutines();
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        s.settle(600);
+        s.daemon.pushNotice("routine_proposed", "Nightly <b>check</b>", "helper proposes a routine.", "s3");
+        QTRY_VERIFY(s.window->lastNotification() && s.window->lastNotification()->defaultAction());
+        QCOMPARE(s.window->lastNotification()->title(), QString("Nightly &lt;b&gt;check&lt;/b&gt;"));
+        Q_EMIT s.window->lastNotification()->defaultAction()->activated();
+        QTRY_COMPARE(s.controller.section(), QString("routines"));
+        QVERIFY(s.controller.selectedAgentId().isEmpty());
+        // On the card, not on a button: a stray Space answers nothing.
+        QTRY_VERIFY(s.itemNamed("routine_r2") && s.itemNamed("routine_r2")->hasActiveFocus());
+        s.settle(1300);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Space);
+        s.settle(300);
+        QCOMPARE(s.server.countOf("routines.reject") + s.server.countOf("routines.approve"), 0);
+        // "Approve" waits from when the card is seen, not from when it was made.
+        s.openInbox();
+        s.settle(1300);
+        QMetaObject::invokeMethod(s.mainView(), "openRoutines");
+        QTRY_VERIFY(shown(s, "routineApprove-r2"));
+        QVERIFY(!s.itemNamed("routineApprove-r2")->isEnabled());
+        QTRY_VERIFY(s.itemNamed("routineApprove-r2")->isEnabled());
+    }
+
+    // The repository of the form is the one the owner chose, whatever happens to the list.
+    void theRoutineFormKeepsTheRepositoryChosen()
+    {
+        Harness s(true, false);
+        s.daemon.seedRoutines();
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "routinesRow"));
+        click(s, "routinesRow");
+        click(s, "routineNew");
+        QTRY_VERIFY(isOpen(s, "routineForm"));
+        auto *form = serverDialog(s, "routineForm");
+        const auto held = [form](const char *key) { return form->property("held").toMap().value(key).toString(); };
+        write(s, "routineFormName", "Nightly");
+        write(s, "routineFormPrompt", "Look at the logs.");
+        QVERIFY(press(s, "routinePlace-worktree"));
+        auto *repo = s.itemNamed("routineRepo");
+        const QString first = repo->property("model").toStringList().value(0);
+        QVERIFY(!first.isEmpty());
+        QVERIFY(QMetaObject::invokeMethod(repo, "activated", Q_ARG(int, 0)));
+        QCOMPARE(held("repoPath"), first);
+        QCOMPARE(repo->property("editText").toString(), first);
+        QCOMPARE(wordsOf(s, "routineFormProblem"), QString());
+
+        const int before = int(repo->property("model").toStringList().size());
+        s.controller.call("repos.save", {{"repo", QVariantMap{{"path", "/a/added"}, {"default_base_branch", "main"}, {"default_agent", "claude"}}}}, {});
+        QTRY_COMPARE(repo->property("model").toStringList().size(), before + 1);
+        s.settle(200);
+        QCOMPARE(held("repoPath"), first);
+        QCOMPARE(repo->property("editText").toString(), first);
+        closed(s, "routineForm");
+
+        // A routine without an agent says so and keeps none.
+        QJsonObject one = s.daemon.routineList.at(0).toObject();
+        one.remove("agent");
+        s.daemon.routineList.replace(0, one);
+        s.daemon.routinesChanged();
+        s.settle(400);
+        QVERIFY(press(s, "routineEdit-r1"));
+        QTRY_VERIFY(isOpen(s, "routineForm"));
+        QCOMPARE(s.itemNamed("routineAgent")->property("displayText").toString(), QString("The default agent"));
+        QCOMPARE(held("agent"), QString());
+        closed(s, "routineForm");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // The wait of "Approve" and "Reject" covers what is on screen, not only which proposal it is.
+    void theAnswerToAProposalWaitsAgainWhenWhatIsShownChanges()
+    {
+        Harness s(true, false);
+        s.daemon.seedRoutines();
+        s.server.setHandler("saved_servers.list", [](const QJsonObject &) { return FakeReply::error(-32000, "The book is broken."); });
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "routinesRow"));
+        click(s, "routinesRow");
+        const auto enabled = [&s](const char *name) { return s.itemNamed(name) && s.itemNamed(name)->isEnabled(); };
+        QTRY_VERIFY(enabled("routineReject-r1"));
+        s.settle(1300);
+        QVERIFY(!enabled("routineApprove-r1"));
+        // The names arrive: they have not been read yet.
+        s.server.setHandler("saved_servers.list", [&s](const QJsonObject &) { return FakeReply::ok(s.daemon.serverLists.value("saved")); });
+        QVERIFY(press(s, "routineRetry-r1"));
+        QTRY_VERIFY(!shown(s, "routineWhy-r1"));
+        QVERIFY(!enabled("routineApprove-r1"));
+        QVERIFY(!enabled("routineReject-r1"));
+        QTRY_VERIFY(enabled("routineApprove-r1"));
+        QTRY_VERIFY(enabled("routineApprove-r2"));
+        // The routine above goes: the buttons of the one below are somewhere else now.
+        s.daemon.routineList.removeAt(0);
+        s.daemon.routinesChanged();
+        QTRY_VERIFY(!s.itemNamed("routine_r1") || !s.itemNamed("routine_r1")->isVisible());
+        QTRY_VERIFY(!enabled("routineApprove-r2"));
+        QVERIFY(!enabled("routineReject-r2"));
+        QTRY_VERIFY(enabled("routineApprove-r2"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
 
     void everyQmlFileCompiles()
     {
@@ -4078,6 +4275,81 @@ private slots:
         QCOMPARE(connectors::changes(sent, before).keys(), QStringList{"enabled_sources"});
         QVERIFY(!sent.value("enabled_sources").toArray().contains("yumdrake"));
         QCOMPARE(s.daemon.connectors["yumdrake_agents"].value("state").toString(), QString("connected"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theYumdrakeCardChoosesWhoseFailures()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "yumdrakeWhose-mine"));
+        const auto checked = [&](const char *name) { return s.itemNamed(name)->property("checked").toBool(); };
+        QVERIFY(checked("yumdrakeWhose-mine") && !checked("yumdrakeWhose-all"));
+        QCOMPARE(::textOf(s, "yumdrakeWhose-mine"), QString("Only my failures"));
+        QCOMPARE(::textOf(s, "yumdrakeWhose-all"), QString("Failures from all users"));
+        QMetaObject::invokeMethod(s.itemNamed("yumdrakeWhose-all"), "clicked");
+        QTRY_VERIFY(shown(s, "sourcesSave"));
+        const auto before = s.daemon.settings.toJson();
+        QMetaObject::invokeMethod(s.itemNamed("sourcesSave"), "clicked");
+        QTRY_COMPARE(s.server.countOf("settings.save"), 1);
+        const auto sent = paramsOf(s, "settings.save").value("settings").toObject();
+        QCOMPARE(connectors::changes(sent, before).keys(), QStringList{"yumdrake_everyone"});
+        QCOMPARE(sent.value("yumdrake_everyone"), QJsonValue(true));
+        QTRY_VERIFY(!shown(s, "sourcesSave"));
+        // Refused: the reason is said and nothing is stored; thrown away, the stored choice is back.
+        s.server.setHandler("settings.save", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "the store is busy"); });
+        QMetaObject::invokeMethod(s.itemNamed("yumdrakeWhose-mine"), "clicked");
+        QTRY_VERIFY(shown(s, "sourcesSave"));
+        QMetaObject::invokeMethod(s.itemNamed("sourcesSave"), "clicked");
+        QTRY_VERIFY(::textOf(s, "sourcesSaveState").contains("the store is busy"));
+        QMetaObject::invokeMethod(s.itemNamed("sourcesDiscard"), "clicked");
+        QTRY_VERIFY(checked("yumdrakeWhose-all"));
+        // Off while the source is off.
+        QVERIFY(s.itemNamed("yumdrakeWhose-all")->isEnabled());
+        auto *toggle = s.itemNamed("sourceSwitch-yumdrake");
+        QMetaObject::invokeMethod(toggle, "toggle");
+        QMetaObject::invokeMethod(toggle, "toggled");
+        QTRY_VERIFY(!s.itemNamed("yumdrakeWhose-all")->isEnabled());
+        QVERIFY(!s.itemNamed("yumdrakeWhose-mine")->isEnabled());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // An older Core has no such setting: no choice is shown, and saving something else sends none.
+    void aCoreWithoutTheChoiceOfFailuresIsNotAskedOne()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        s.daemon.settings.yumdrakeEveryone.reset();
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "sourceSwitch-yumdrake"));
+        QVERIFY(!shown(s, "yumdrakeWhose-mine") && !shown(s, "yumdrakeWhose-all"));
+        s.itemNamed("slackTriggerEmoji")->setProperty("text", "eyes");
+        QTRY_VERIFY(shown(s, "sourcesSave"));
+        QMetaObject::invokeMethod(s.itemNamed("sourcesSave"), "clicked");
+        QTRY_COMPARE(s.server.countOf("settings.save"), 1);
+        QVERIFY(!paramsOf(s, "settings.save").value("settings").toObject().contains("yumdrake_everyone"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theEmptyInboxDoesNotSayYoursWhenEverybodysRunsAreShown()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        s.daemon.settings.yumdrakeEveryone = true;
+        s.daemon.inbox.clear();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        const auto words = [&] {
+            QStringList texts;
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible()) texts << item->property("text").toString();
+            return texts.join('\n');
+        };
+        QTRY_VERIFY(words().contains("failed Yumdrake runs"));
+        QVERIFY2(!words().contains("your failed"), qPrintable(words()));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -11224,7 +11496,367 @@ static void openBusyPlan(Harness &s)
 }
 
 private slots:
-    void thePlanShowsOneAgentAtATime()
+    // ---- Jira boards (docs/api.md "Jira boards") ---------------------------------------------------------
+
+void theJiraBoardsPageIsHiddenWithoutTheCapabilityOrAChosenBoard()
+{
+    // Boards are chosen, and this Core knows nothing of them.
+    {
+        Harness s(true, false);
+        s.daemon.seedBoards();
+        s.daemon.capabilities.removeAll("jira_boards");
+        s.server.listen();
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("");
+        s.settle();
+        QVERIFY(!shown(s, "boardsRow"));
+    }
+    // A Core that knows boards, with none chosen: still no page.
+    Harness s(true, false);
+    s.daemon.capabilities << "jira_boards";
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.settle();
+    QVERIFY(!shown(s, "boardsRow"));
+}
+
+void twoJiraBoardsCanBeSwitchedAndAChangeIsReadAgain()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    QCOMPARE(::textOf(s, "boardsSprint"), QString("Sprint 41"));
+    QCOMPARE(::textOf(s, "boardsRead"), QString("read 1 min ago"));
+    QVERIFY(!shown(s, "boardsProblem") && !shown(s, "boardsMore") && shown(s, "boardColumn_send"));
+    s.shot(schemeName() + "-jira-boards");
+    // Text from Jira is shown as it is.
+    QCOMPARE(::textOf(s, "boardTitle_FIX-1"), QString("Fix <b>login</b>"));
+    auto *picker = s.itemNamed("boardPicker");
+    QVERIFY(picker);
+    picker->setProperty("currentIndex", 1);
+    QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 1));
+    QTRY_VERIFY(shown(s, "boardCard_WEB-1"));
+    QVERIFY(!shown(s, "boardCard_FIX-1") && shown(s, "boardsProblem") && shown(s, "boardsMore"));
+    const int refreshed = s.daemon.boardCount("boards.refresh");
+    click(s, "boardsRefresh");
+    QTRY_COMPARE(s.daemon.boardCount("boards.refresh"), refreshed + 1);
+    QCOMPARE(s.daemon.boardCalls.last().second, (QJsonObject{{"id", 8}}));
+    s.daemon.setSend(8, "WEB-1", {{"key", "WEB-1"}, {"title", "New front page"}, {"step", "move"}, {"state", "running"}});
+    QTRY_VERIFY(shown(s, "boardSend_WEB-1"));
+    QVERIFY(!shown(s, "boardCard_WEB-1"));
+}
+
+void aDropOnSendToAgentSendsOnceAndNoOtherColumnTakesOne()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    s.daemon.boardSendDeferred = true;
+    drag(s, "boardCard_FIX-1", "boardColumn_1");
+    drag(s, "boardCard_FIX-1", "boardColumn_2");
+    QCOMPARE(s.daemon.boardCount("boards.send"), 0);
+    drag(s, "boardCard_FIX-1", "boardColumn_send");
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 1);
+    QCOMPARE(s.daemon.boardCalls.last().second, (QJsonObject{{"board_id", 7}, {"key", "FIX-1"}}));
+    // What a doubled drop does, before and after the answer.
+    s.controller.boards()->send("FIX-1");
+    // Core keeps the send before it answers.
+    s.daemon.setSend(7, "FIX-1", {{"key", "FIX-1"}, {"title", "Ticket"}, {"step", "move"}, {"state", "running"}});
+    s.server.release("boards.send", FakeReply::ok(QJsonObject{{"key", "FIX-1"}, {"title", "Ticket"}, {"step", "move"}, {"state", "running"}}));
+    s.settle();
+    s.controller.boards()->send("FIX-1");
+    s.settle();
+    QCOMPARE(s.daemon.boardCount("boards.send"), 1);
+}
+
+void aFailedSendShowsItsReasonWithRetryAndRemove()
+{
+    Harness s(true, false);
+    openBoards(s);
+    s.daemon.setSend(7, "FIX-2", {{"key", "FIX-2"}, {"title", "Rotate keys"}, {"step", "move"}, {"state", "failed"},
+                                  {"problem", "Choose what In Progress means for this board"}});
+    QTRY_VERIFY(shown(s, "boardRetry_FIX-2"));
+    QCOMPARE(::textOf(s, "boardReason_FIX-2"), QString("Choose what In Progress means for this board"));
+    QVERIFY(shown(s, "boardSetting_FIX-2") && !shown(s, "boardCard_FIX-2"));
+    s.shot(schemeName() + "-jira-boards-failed");
+    click(s, "boardRetry_FIX-2");
+    QTRY_COMPARE(s.daemon.boardCount("boards.retry"), 1);
+    QCOMPARE(s.daemon.boardCalls.last().second, (QJsonObject{{"board_id", 7}, {"key", "FIX-2"}}));
+    QTRY_VERIFY(!shown(s, "boardRetry_FIX-2"));
+    s.daemon.setSend(7, "FIX-2", {{"key", "FIX-2"}, {"title", "Rotate keys"}, {"step", "start"}, {"state", "failed"}, {"problem", "No worktree"}});
+    QTRY_VERIFY(shown(s, "boardRemove_FIX-2"));
+    QVERIFY(!shown(s, "boardSetting_FIX-2"));
+    click(s, "boardRemove_FIX-2");
+    QTRY_COMPARE(s.daemon.boardCount("boards.remove"), 1);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-2"));
+    s.daemon.setSend(7, "FIX-2", {{"key", "FIX-2"}, {"title", "Rotate keys"}, {"step", "move"}, {"state", "failed"},
+                                  {"problem", "Choose what In Progress means for this board"}});
+    QTRY_VERIFY(shown(s, "boardSetting_FIX-2"));
+    click(s, "boardSetting_FIX-2");
+    QTRY_COMPARE(s.controller.section(), QString("settings"));
+    QCOMPARE(s.controller.settingsSection(), QString("sources"));
+}
+
+void aTicketThatNeedsARepositoryIsSentWithTheChosenOne()
+{
+    Harness s(true, false);
+    openBoards(s);
+    const QJsonObject suggestion{{"primary", QJsonObject{{"path", "/home/bo/example"}, {"name", "example"}}}, {"confidence", "low"}};
+    s.daemon.setSend(7, "FIX-2", {{"key", "FIX-2"}, {"title", "Rotate keys"}, {"step", "repository"}, {"state", "needs_you"},
+                                  {"suggestion", suggestion}});
+    QTRY_VERIFY(shown(s, "boardChooseRepo_FIX-2"));
+    click(s, "boardChooseRepo_FIX-2");
+    QTRY_VERIFY(shown(s, "boardRepoBox"));
+    QCOMPARE(s.itemNamed("boardRepoBox")->property("editText").toString(), QString("/home/bo/example"));
+    s.itemNamed("boardRepoBase")->setProperty("text", "develop");
+    click(s, "boardRepoButtonsAccept");
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 1);
+    QCOMPARE(s.daemon.boardCalls.last().second,
+             (QJsonObject{{"board_id", 7}, {"key", "FIX-2"}, {"repo_path", "/home/bo/example"}, {"base_branch", "develop"}}));
+}
+
+void aTicketWithAnAgentOpensItAndItsCardOpensInJira()
+{
+    Harness s(true, false);
+    FakeOpener opener;
+    s.controller.setLinkOpener(&opener);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-4"));
+    click(s, "boardCard_FIX-4");
+    QTRY_COMPARE(opener.urls, QList<QUrl>{QUrl("https://example.atlassian.net/browse/FIX-4")});
+    // The keyboard: Enter opens the ticket, Shift+F10 its menu with "Send to Agent".
+    auto *card = s.itemNamed("boardCard_FIX-4");
+    QVERIFY(card->activeFocusOnTab());
+    QVERIFY(spokenName(card).contains("FIX-4") && spokenName(card).contains("Write the notes"));
+    card->forceActiveFocus(Qt::TabFocusReason);
+    press(s, Qt::Key_F10, Qt::ShiftModifier);
+    QTRY_VERIFY(shown(s, "boardMenuSend"));
+    s.daemon.boardSendAgent = "s2";
+    click(s, "boardMenuSend");
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 1);
+    QTRY_COMPARE(s.controller.selectedAgentId(), QString("s2"));
+    // An agent's page left the boards behind.
+    s.controller.selectAgent("");
+    click(s, "boardsRow");
+    QTRY_VERIFY(shown(s, "boardAgent_FIX-3"));
+    click(s, "boardAgent_FIX-3");
+    QTRY_COMPARE(s.controller.selectedAgentId(), QString("s1"));
+}
+
+void theJiraCardChoosesBoardsAndWhatInProgressMeans()
+{
+    Harness s(true, false);
+    s.daemon.capabilities << "jira_boards";
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.openSettings("sources");
+    QTRY_VERIFY(shown(s, "boardsChoose"));
+    click(s, "boardsChoose");
+    QTRY_VERIFY(shown(s, "boardPick_9"));
+    s.itemNamed("boardsSearch")->setProperty("text", "web");
+    QTRY_VERIFY(!shown(s, "boardPick_9"));
+    click(s, "boardPick_8");
+    click(s, "boardsDialogButtonsAccept");
+    QTRY_VERIFY(shown(s, "boardProgress_8"));
+    s.shot(schemeName() + "-jira-boards-settings");
+    auto *progress = s.itemNamed("boardProgress_8");
+    QTRY_COMPARE(progress->property("count").toInt(), 4);
+    progress->setProperty("currentIndex", 3);
+    QMetaObject::invokeMethod(progress, "activated", Q_ARG(int, 3));
+    s.settle();
+    click(s, "sourcesSave");
+    QTRY_COMPARE(s.daemon.settings.toJson().value("jira_boards").toArray(),
+                 (QJsonArray{QJsonObject{{"id", 8}, {"name", "Web board"}, {"in_progress", "4"}}}));
+    QTRY_VERIFY(shown(s, "boardsRow"));
+}
+
+void aJiraBoardNeverReadSaysThatItIsBeingRead()
+{
+    Harness s(true, false);
+    s.daemon.seedBoards();
+    s.daemon.boardViews[0].remove("read_at");
+    s.daemon.boardViews[0].insert("columns", QJsonArray());
+    openBoards(s, false);
+    QTRY_VERIFY(shown(s, "boardsReading"));
+    QCOMPARE(::textOf(s, "boardsReading"), QString("Reading the board\u2026"));
+    QJsonObject view = s.daemon.boardViews[0];
+    view.insert("problem", "Jira cannot be reached");
+    s.daemon.boardViews[0] = view;
+    s.daemon.boardsChanged(7);
+    QTRY_VERIFY(!shown(s, "boardsReading"));
+}
+
+void anErrorOfAReadingGoesWithTheNextGoodOneAndAnActionsStaysWithItsBoard()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    const auto problem = [&] {
+        auto *bar = s.itemNamed("boardsProblem");
+        return bar && bar->isVisible() ? bar->property("text").toString().remove(QChar(0x2060)) : QString();
+    };
+    s.server.setHandler("boards.list", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "no reading"); });
+    s.daemon.boardsChanged(7);
+    QTRY_VERIFY(problem().contains("no reading"));
+    s.daemon.installBoards();
+    s.daemon.boardsChanged(7);
+    QTRY_COMPARE(problem(), QString());
+    // A send that fails after the owner went to the other board.
+    s.daemon.boardSendDeferred = true;
+    s.controller.boards()->send("FIX-1");
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 1);
+    s.controller.boards()->choose(1);
+    s.server.release("boards.send", FakeReply::error(error_code::Internal, "refused"));
+    s.settle();
+    QVERIFY(!problem().contains("refused"));
+    s.controller.boards()->choose(0);
+    s.settle();
+    QVERIFY2(problem().contains("FIX-1: refused"), qPrintable(problem()));
+    // A good reading leaves the error of the action.
+    s.daemon.boardsChanged(7);
+    s.settle();
+    QVERIFY(problem().contains("FIX-1: refused"));
+}
+
+void sendToAgentStaysInSightAndADragOnAWideBoardDragsTheCard()
+{
+    Harness s(true, false);
+    s.daemon.seedBoards();
+    QJsonArray columns;
+    for (int i = 1; i <= 8; ++i)
+        columns << QJsonObject{{"name", QString("Column %1").arg(i)}, {"status_ids", QJsonArray{QString::number(i)}},
+                               {"tickets", QJsonArray{QJsonObject{{"key", QString("FIX-%1").arg(i)}, {"title", "Ticket"},
+                                                                  {"url", "https://example.com/FIX"}, {"status", "x"}, {"type_label", "Task"}}}}};
+    s.daemon.boardViews[0].insert("columns", columns);
+    openBoards(s, false);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-3"));
+    auto *sideways = s.itemNamed("boardsSideways");
+    QVERIFY(sideways);
+    sideways->setProperty("contentX", 300.0);
+    s.settle();
+    const QRect window(QPoint(0, 0), s.window->quickWidget()->size());
+    QVERIFY(window.contains(sceneRect(s.itemNamed("boardColumn_send"))));
+    s.daemon.boardSendDeferred = true;
+    drag(s, "boardCard_FIX-3", "boardColumn_send");
+    QCOMPARE(sideways->property("contentX").toDouble(), 300.0);
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 1);
+    // Far right, the column is still there.
+    sideways->setProperty("contentX", sideways->property("contentWidth").toDouble() - sideways->width());
+    s.settle();
+    QVERIFY(window.contains(sceneRect(s.itemNamed("boardColumn_send"))));
+    drag(s, "boardCard_FIX-8", "boardColumn_send");
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 2);
+}
+
+void aCancelledDragOfATicketSendsNothing()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    auto *card = s.itemNamed("boardCard_FIX-1");
+    const QPoint start = card->mapToScene(QPointF(40, 12)).toPoint(), end = sceneRect(s.itemNamed("boardColumn_send")).center();
+    auto *view = s.window->quickWidget();
+    QTest::mousePress(view, Qt::LeftButton, {}, start);
+    for (int i = 1; i <= 8; ++i) QTest::mouseMove(view, start + (end - start) * i / 8);
+    // Something else takes the pointer away. That works only while an event is delivered: with the next move.
+    QQuickItem *handle = nullptr;
+    for (auto *item : visualItems(card))
+        if (item->property("ticketKey").toString() == "FIX-1") handle = item;
+    QVERIFY(handle);
+    bool taken = false;
+    const auto take = connect(handle, &QQuickItem::xChanged, this, [&] {
+        if (!std::exchange(taken, true)) s.itemNamed("boardsRefresh")->grabMouse();
+    });
+    QTest::mouseMove(view, end + QPoint(2, 2));
+    s.settle();
+    disconnect(take);
+    QVERIFY(taken);
+    QTest::mouseRelease(view, Qt::LeftButton, {}, end);
+    s.settle();
+    QCOMPARE(s.daemon.boardCount("boards.send"), 0);
+}
+
+void enterOnTheAgentLinkOfACardOpensTheAgent()
+{
+    Harness s(true, false);
+    FakeOpener opener;
+    s.controller.setLinkOpener(&opener);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardAgent_FIX-3"));
+    s.itemNamed("boardAgent_FIX-3")->forceActiveFocus(Qt::TabFocusReason);
+    press(s, Qt::Key_Return);
+    QTRY_COMPARE(s.controller.selectedAgentId(), QString("s1"));
+    QVERIFY(opener.urls.isEmpty());
+}
+
+void withoutASuggestionNoRepositoryIsChosenAndReturnSendsNothing()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QVERIFY(!s.controller.repos().isEmpty());
+    s.daemon.setSend(7, "FIX-2", {{"key", "FIX-2"}, {"title", "Rotate keys"}, {"step", "repository"}, {"state", "needs_you"}});
+    QTRY_VERIFY(shown(s, "boardChooseRepo_FIX-2"));
+    click(s, "boardChooseRepo_FIX-2");
+    QTRY_VERIFY(shown(s, "boardRepoBox"));
+    QCOMPARE(s.itemNamed("boardRepoBox")->property("editText").toString(), QString());
+    QVERIFY(!s.itemNamed("boardRepoButtonsAccept")->isEnabled());
+    press(s, Qt::Key_Return);
+    s.settle();
+    QCOMPARE(s.daemon.boardCount("boards.send"), 0);
+}
+
+void anotherRepositoryDoesNotKeepTheBaseBranchOfTheEarlierOne()
+{
+    Harness s(true, false);
+    openBoards(s);
+    s.daemon.setSend(7, "FIX-2", {{"key", "FIX-2"}, {"title", "Rotate keys"}, {"step", "repository"}, {"state", "needs_you"}});
+    QTRY_VERIFY(shown(s, "boardChooseRepo_FIX-2"));
+    click(s, "boardChooseRepo_FIX-2");
+    QTRY_VERIFY(shown(s, "boardRepoBase"));
+    s.itemNamed("boardRepoBase")->setProperty("text", "develop");
+    s.itemNamed("boardRepoBox")->setProperty("editText", "/home/bo/another");
+    QCOMPARE(::textOf(s, "boardRepoBase"), QString());
+}
+
+void theBoardIsListedAgainWhenAnAgentOfAJiraTicketComesChangesOrGoes()
+{
+    Harness s(true, false);
+    openBoards(s);
+    s.settle();
+    const auto listed = [&] { return s.server.countOf("boards.list"); };
+    int before = listed();
+    Session agent = s.daemon.sessions.first();
+    agent.id = "s-fix";
+    agent.sourceItemId = "jira:FIX-1";
+    agent.state = SessionState::Running;
+    s.daemon.sessions.insert(agent.id, agent);
+    s.daemon.pushSession(agent);
+    QTRY_COMPARE(listed(), before + 1);
+    agent.state = SessionState::Done;
+    s.daemon.sessions.insert(agent.id, agent);
+    s.daemon.pushSession(agent);
+    QTRY_COMPARE(listed(), before + 2);
+    s.daemon.sessions.remove(agent.id);
+    s.server.pushEvent({{"type", "session_removed"}, {"data", QJsonObject{{"id", agent.id}}}});
+    QTRY_COMPARE(listed(), before + 3);
+}
+
+void aBoardWhoseStatusesCannotBeReadSaysSo()
+{
+    Harness s(true, false);
+    s.daemon.seedBoards();
+    s.server.setHandler("boards.statuses", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "Jira said no"); });
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.openSettings("sources");
+    QTRY_VERIFY(shown(s, "boardStatusProblem_7"));
+    QVERIFY(::textOf(s, "boardStatusProblem_7").contains("Jira said no"));
+}
+
+void thePlanShowsOneAgentAtATime()
 {
     Harness s(false, false);
     openBusyPlan(s);

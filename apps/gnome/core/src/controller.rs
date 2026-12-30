@@ -60,10 +60,12 @@ const MAX_HISTORY_DAYS: u32 = 366;
 /// such setting, and decoding fills the default in.
 fn apply_settings(state: &mut AppState, answer: Value) -> Result<(), String> {
     let known = answer.get("remote_control").is_some();
+    let runs_known = answer.get("yumdrake_everyone").is_some();
     let (settings, unnamed) = agent_kinds::settings(answer).map_err(|e| e.to_string())?;
     state.kind_defaults.settings = unnamed;
     state.settings = Some(settings);
     state.remote_control_known = known;
+    state.yumdrake_everyone_known = runs_known;
     Ok(())
 }
 
@@ -120,6 +122,9 @@ struct Inner {
     collisions_asked: AtomicU64,
     /// The plan screen is on show.
     plan_shown: std::sync::atomic::AtomicBool,
+    boards_shown: std::sync::atomic::AtomicBool,
+    /// Board and key of the tickets whose send, retry or removal is on its way.
+    boards_busy: Mutex<HashSet<(u64, String)>>,
     /// The window is minimised.
     plan_paused: std::sync::atomic::AtomicBool,
     plan_mark: Mutex<plan::Mark>,
@@ -165,11 +170,13 @@ fn close(attempt: Arc<Attempt>) {
     std::thread::spawn(move || attempt.client.stop());
 }
 
+mod boards;
 mod calendar;
 mod copies;
 mod engine_switch;
 mod insight;
 mod plan;
+mod routines;
 mod servers;
 mod tickets;
 mod tools;
@@ -214,6 +221,8 @@ impl Controller {
                 lists_asked: AtomicU64::new(0),
                 collisions_asked: AtomicU64::new(0),
                 plan_shown: Default::default(),
+                boards_shown: Default::default(),
+                boards_busy: Default::default(),
                 plan_paused: Default::default(),
                 plan_mark: Default::default(),
                 plan_in_settings: Default::default(),
@@ -400,11 +409,20 @@ impl Controller {
                 self.load_calendar();
                 self.load_hold();
                 self.load_servers();
+                // A change that was on its way went with the old connection.
+                self.update(|s| s.routines.busy.clear());
+                self.load_routines();
+                if self.snapshot().routines.shown {
+                    self.load_saved_connections();
+                }
                 self.read_copies_again();
                 self.read_insight_again();
                 self.probe_answer_support();
                 self.probe_connect_support();
                 self.load_projects();
+                // The answer to a send went with the old connection.
+                self.inner.boards_busy.lock().unwrap().clear();
+                self.boards_changed();
             }
             ClientEvent::Disconnected { error } => {
                 self.update(|s| {
@@ -471,8 +489,12 @@ impl Controller {
                 // A project that was opened is listed again.
                 let reload_plan = matches!(event, Event::PlanChanged {});
                 let reload_tunnels = matches!(event, Event::TunnelsChanged {});
+                let reload_boards = self.moves_a_board(&event);
+                let reload_routines = matches!(event, Event::RoutinesChanged {});
+                let reload_saved = matches!(event, Event::SavedServersChanged {});
                 let servers_of = match &event {
                     Event::ServersChanged { session_id } => Some(session_id.clone()),
+                    Event::SavedServersChanged {} => Some(SAVED_OWNER.to_string()),
                     _ => None,
                 };
                 let reload_teach = match &event {
@@ -530,6 +552,18 @@ impl Controller {
                 }
                 if reload_tunnels {
                     self.load_tunnels();
+                }
+                if reload_boards {
+                    self.boards_changed();
+                }
+                if reload_routines {
+                    self.load_routines();
+                }
+                if reload_saved {
+                    let part = self.snapshot().routines;
+                    if part.shown || part.saved.is_some() {
+                        self.load_saved_connections();
+                    }
                 }
                 if servers_of.is_some() && self.snapshot().servers.shown == servers_of {
                     self.load_servers();

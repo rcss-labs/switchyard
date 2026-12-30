@@ -77,6 +77,7 @@ private extension SettingsPage {
         case .sources: "tray"
         case .agents: "terminal"
         case .repositories: "arrow.triangle.branch"
+        case .connections: "cylinder.split.1x2"
         case .credentials: "lock"
         case .hosts: "server.rack"
         case .finish: "checkmark.circle"

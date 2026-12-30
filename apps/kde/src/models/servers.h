@@ -18,10 +18,15 @@ class ServersController : public Instrument {
     /// `loaded`, `error`, `computer`, `secretStore`, `usable`, `note`, `protocols`, `hasRdpProgram`, `updateCommand`.
     Q_PROPERTY(QVariantMap view READ view NOTIFY changed)
 public:
-    ServersController(RpcFunction rpc, AgentLookup session, QObject *parent = nullptr);
+    /// `saved`: the connections of Settings, which are no agent's (`saved_servers.*`, docs/api.md "Routines"). Once
+    /// Core has them they are read and kept current: routines choose from them.
+    ServersController(RpcFunction rpc, AgentLookup session, QObject *parent = nullptr, bool saved = false);
     ~ServersController() override;
 
     PlanRows *rows() { return &m_rows; }
+    /// The list as Core sent it, and whether it was read.
+    QJsonArray list() const { return m_answer.value("servers").toArray(); }
+    bool loaded() const { return m_loaded; }
     QVariantMap view() const;
     Q_INVOKABLE void showFor(const QString &agent, bool shown);
     void serversChanged(const QString &agent);
@@ -65,11 +70,14 @@ private:
     bool portOf(int number, const QString &typed, QJsonObject &server);
     void submit(int number, const QString &id, const QString &name, const QJsonObject &params, bool andTry);
     void send(const QString &method, const QString &id, QJsonObject params);
+    /// The method and params of this owner: an agent's `servers.*`, or `saved_servers.*` without one.
+    void call(const char *method, QJsonObject params, std::function<void(const RpcResult &)> done);
     void take(const QString &agent, int asked, const QJsonObject &answer);
     void rebuild();
     void run(const QString &key, const QStringList &argv);
 
     QString m_agent, m_error;
+    const bool m_saved;
     bool m_shown = false, m_loaded = false, m_databases = false;
     int m_asked = 0, m_taken = 0, m_saves = 0;
     QJsonObject m_answer;

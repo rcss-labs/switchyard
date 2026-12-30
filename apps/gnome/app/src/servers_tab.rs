@@ -47,6 +47,7 @@ pub struct ServersTab {
     command: gtk::Label,
     error: gtk::Label,
     none: gtk::Box,
+    none_title: gtk::Label,
     none_help: gtk::Label,
     rows: Rows,
     agent: RefCell<Option<String>>,
@@ -173,6 +174,7 @@ impl ServersTab {
             command,
             error,
             none,
+            none_title: title,
             none_help,
             rows,
             agent: RefCell::default(),
@@ -208,11 +210,16 @@ impl ServersTab {
             move |controller, shown| {
                 if let Some(tab) = weak.upgrade() {
                     tab.shown.set(shown);
-                    if !shown {
-                        tab.offered.borrow_mut().clear();
+                    let id = tab.agent.borrow().clone();
+                    match (shown, id) {
+                        (true, id) => controller.show_servers(id),
+                        (false, id) => {
+                            tab.offered.borrow_mut().clear();
+                            if let Some(id) = id {
+                                controller.hide_servers(&id);
+                            }
+                        }
                     }
-                    let id = tab.agent.borrow().clone().filter(|_| shown);
-                    controller.show_servers(id);
                 }
             },
             None,
@@ -280,8 +287,15 @@ impl ServersTab {
         let databases = list.as_ref().map(|l| self.databases(l)).unwrap_or_default();
         let two = !databases.is_empty() && !finished;
         self.add_database.set_visible(two);
-        self.intro
-            .set_text(servers::intro_words(list.as_deref(), two));
+        let saved = id == SAVED_OWNER;
+        self.intro.set_text(match saved {
+            true => servers::SAVED_INTRO,
+            false => servers::intro_words(list.as_deref(), two),
+        });
+        self.none_title.set_text(match saved {
+            true => servers::SAVED_NONE,
+            false => servers::NONE_YET,
+        });
         self.top.set_orientation(match two {
             true => gtk::Orientation::Vertical,
             false => gtk::Orientation::Horizontal,
@@ -289,9 +303,10 @@ impl ServersTab {
         self.none
             .set_visible(list.as_ref().is_some_and(|l| l.servers.is_empty()));
 
-        self.none_help.set_text(match finished {
-            true => servers::NONE_FINISHED,
-            false => servers::NONE_YET_HELP,
+        self.none_help.set_text(match (saved, finished) {
+            (true, _) => servers::SAVED_NONE_HELP,
+            (false, true) => servers::NONE_FINISHED,
+            (false, false) => servers::NONE_YET_HELP,
         });
 
         let now = Utc::now();
@@ -408,6 +423,14 @@ impl ServersTab {
             let problem = text(&words, tone_class(tone));
             problem.set_widget_name("sy-server-problem");
             root.append(&problem);
+        }
+        // Lent to this agent: its key, its password and the rest belong to Settings.
+        if server.saved {
+            let words = "Saved in Settings, Connections. Change it there.";
+            let lent = text(words, "sy-conn-quiet caption");
+            lent.set_widget_name("sy-server-lent");
+            root.append(&lent);
+            return root;
         }
         let rdp = server.protocol == PROTOCOL_RDP;
         if rdp && !card.rdp_program {
@@ -638,7 +661,13 @@ impl ServersTab {
     fn remove(self: &Rc<Self>, session: &str, server: &Server) {
         let params = json!({"session_id": session, "id": server.id});
         let (session, id) = (session.to_string(), server.id.clone());
-        let question = servers::remove_question(server);
+        let question = match session == SAVED_OWNER {
+            true => {
+                let routines = self.ctx.controller.snapshot().routines;
+                servers::saved_remove_question(server, &routines.using(&server.id))
+            }
+            false => servers::remove_question(server),
+        };
         let heading = match is_database(&server.protocol) {
             true => "Remove database",
             false => "Remove server",

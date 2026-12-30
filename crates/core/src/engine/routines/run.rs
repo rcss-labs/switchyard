@@ -260,7 +260,7 @@ impl Engine {
             },
             connections: routine.connections.clone(),
         };
-        self.create_session(request, None, None, Some(start))
+        self.create_session(request, None, None, Some(start), |_| {})
             .await
             .map(|_| ())
             .map_err(|e| e.message)

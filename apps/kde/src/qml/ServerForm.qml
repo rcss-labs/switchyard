@@ -2,11 +2,13 @@ import QtQuick
 import QtQuick.Dialogs
 import QtQuick.Layouts
 
-/// A server to add or change. What is typed here goes to Core by app.servers.save and is kept nowhere; a password that
+/// A server to add or change. What is typed here goes to Core by form.ctl.save and is kept nowhere; a password that
 /// is stored is never read back, only replaced or forgotten.
 SyDialog {
     id: form
     objectName: "serverForm"
+    /// Whose list it is: the agent's (`app.servers`) or the one of Settings (`app.connections`).
+    property var ctl: app.servers
     property var view: ({})
     /// The agent runs on another computer: a key file is a file there.
     property bool onHost: false
@@ -75,14 +77,14 @@ SyDialog {
         busy = true
         errors = ({})
         buttons.error = ""
-        pending = app.servers.newSave()
-        app.servers.save(pending, { id: serverId, name: nameField.text, protocol: protocol, address: address.text, port: port.text, user: user.text, auth: auth, keyFile: keyFile.text },
+        pending = form.ctl.newSave()
+        form.ctl.save(pending, { id: serverId, name: nameField.text, protocol: protocol, address: address.text, port: port.text, user: user.text, auth: auth, keyFile: keyFile.text },
                          takesSecret && !showSaved ? secret.text : "", forgetting, tries)
     }
     onClosed: { secret.clear(); busy = false; pending = 0 }
 
     property Connections answers: Connections {
-        target: app.servers
+        target: form.ctl
         enabled: form.busy
         function onSaved(number) { if (number === form.pending) form.close() }
         function onRefused(number, field, message) {

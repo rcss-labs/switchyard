@@ -40,6 +40,7 @@ public final class FakeCoreState: @unchecked Sendable {
     public var connectorsEnabled = true
     public var aws = FakeAws()
     public var calendar = FakeCalendar()
+    public var boards = FakeBoards()
     public var connectEnabled = true
     public var silentConnectors = false
     public var savedSettingsKeys: [[String]] = []
@@ -97,6 +98,7 @@ public final class FakeCoreState: @unchecked Sendable {
     var instruments = FakeInstruments()
     public let reach = FakeReach()
     public let servers = FakeServers()
+    public let routines = FakeRoutines()
     public var copies = Copies([])
     /// The params of the calls that change something, as "free a,b", "restore a", "build_names project a,b".
     public var copyCalls: [String] = []
@@ -204,6 +206,10 @@ public final class FakeCoreState: @unchecked Sendable {
     public internal(set) var lastCreateParams: JSONValue?
     /// nil: the setting is absent, as in an older Core.
     public func setRemoteControlSetting(_ value: Bool?) { lock.withLock { settings.remoteControl = value } }
+    /// nil: the setting is absent, as in an older Core.
+    public func setYumdrakeEveryoneSetting(_ value: Bool?) { lock.withLock { settings.yumdrakeEveryone = value } }
+    /// `settings.save` refuses a change of `yumdrake_everyone` with this message.
+    public var everyoneRefusal: String?
     public internal(set) var machineStatusCalls = 0
     public internal(set) var lastMachinePeriod: MachinePeriod?
     /// true: a usage.history of more than 30 days fails, to see that the screen does not depend on it.
@@ -424,6 +430,8 @@ public final class FakeCoreState: @unchecked Sendable {
             if planEnabled { capabilities.append(.string(Capabilities.plan)) }
             capabilities += reach.lock.withLock { reach.offered.sorted() }.map(JSONValue.string)
             if servers.lock.withLock({ servers.offered }) { capabilities.append(.string(Capabilities.servers)) }
+            if servers.lock.withLock({ servers.savedOffered }) { capabilities.append(.string(Capabilities.savedServers)) }
+            if routines.offered { capabilities.append(.string(Capabilities.routines)) }
             if collisionsEnabled { capabilities.append(.string(Capabilities.collisions)) }
             if circlesEnabled { capabilities.append(.string(Capabilities.circles)) }
             if attachmentsEnabled { capabilities.append(.string(Capabilities.attachments)) }
@@ -431,8 +439,9 @@ public final class FakeCoreState: @unchecked Sendable {
             if readyEnabled { capabilities.append(.string(Capabilities.ticketCheck)) }
             if progressEnabled { capabilities.append(.string(Capabilities.progress)) }
             if lock.withLock({ aws.offered }) { capabilities.append(.string(Capabilities.awsInbox)) }
-            // Calendar and held notifications
+        // Calendar and held notifications
             capabilities += lock.withLock { calendar.capabilities }.map(JSONValue.string)
+            if lock.withLock({ boards.offered }) { capabilities.append(.string(Capabilities.jiraBoards)) }
             return capabilities.isEmpty ? ["version": "0.1.0-fake"] : ["version": "0.1.0-fake", "capabilities": .array(capabilities)]
         case "terminals.register":
             guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: terminals.register") }
@@ -611,6 +620,7 @@ public final class FakeCoreState: @unchecked Sendable {
             let merged = JSONValue.object(connectEnabled ? stored.merging(sent) { $1 } : sent)
             let s = try CoreJSON.decoder.decode(CoreSettings.self, from: try CoreJSON.encoder.encode(merged))
             if let amount = s.aws?.costMinUsd, amount < 0 { throw RPCFailure(-32602, "cost_min_usd must be 0 or more") }
+            if let everyoneRefusal, sent["yumdrake_everyone"] != nil { throw RPCFailure(-32602, everyoneRefusal) }
             try checkProgramPath(.claude, s.claudePath, was: old.claudePath)
             try checkProgramPath(.codex, s.codexPath, was: old.codexPath)
             try checkProgramPath(.openCode, s.opencodePath ?? "", was: old.opencodePath ?? "")
@@ -653,6 +663,7 @@ public final class FakeCoreState: @unchecked Sendable {
             lock.withLock { hosts.removeAll { $0.name == n } }
             return [:]
         case "aws.profiles": return try handleAwsProfiles()
+        case let m where m.hasPrefix("boards."): return try handleBoards(method: m, params: params)
         // Calendar and held notifications
         case let m where m.hasPrefix("calendar.") || m.hasPrefix("hold."): return try handleCalendar(method: m, params: params)
         case "connectors.list", "connectors.set_token", "connectors.connect", "connectors.check", "connectors.disconnect", "connectors.test_query":
@@ -692,6 +703,10 @@ public final class FakeCoreState: @unchecked Sendable {
             return try enc(UsageSummary(total: total, bySession: by, unpricedModels: unpricedModels))
         case let m where ["timeline.", "tunnels.", "logs."].contains(where: m.hasPrefix):
             return try reach.handle(m, params)
+        case let m where m.hasPrefix("saved_servers."):
+            return try servers.handleSaved(m, params)
+        case let m where m.hasPrefix("routines."):
+            return try routines.handle(m, params)
         case let m where m.hasPrefix("servers."):
             return try servers.handle(m, params, session: try find(try str("session_id")))
         default: throw RPCFailure(-32601, "method not found: \(method)")

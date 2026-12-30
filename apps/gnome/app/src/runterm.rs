@@ -192,8 +192,21 @@ echo THE-LAST-LINE
             crate::watch_tests::refused_while_a_dialog_is_shown();
             return;
         }
+        if std::env::var_os("SY_ONLY_CONNECTORS").is_some() {
+            crate::connectors_tests::the_connector_screens();
+            return;
+        }
         if std::env::var_os("SY_ONLY_SWITCH_OFFERS").is_some() {
             crate::switch_offers_tests::the_limit_line_and_the_waiting_switch();
+            return;
+        }
+
+        if std::env::var_os("SY_ONLY_BOARDS").is_some() {
+            crate::boards_tests::the_jira_boards();
+            return;
+        }
+        if std::env::var_os("SY_ONLY_ROUTINES").is_some() {
+            crate::routines_tests::the_routines();
             return;
         }
 
@@ -321,6 +334,8 @@ echo THE-LAST-LINE
         crate::search_tests::search_old_work();
         crate::watch_tests::circles_collisions_and_limits();
         crate::plan_tests::the_plan_screen();
+        crate::boards_tests::the_jira_boards();
+        crate::routines_tests::the_routines();
         crate::tools_tests::the_timeline_the_log_reader_and_the_tunnels();
         crate::jump_tests::the_jump_field();
         crate::item_actions_tests::changing_items();

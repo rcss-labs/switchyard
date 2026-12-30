@@ -21,6 +21,7 @@ use std::sync::{Mutex, MutexGuard};
 use switchyard_proto::*;
 
 mod agent_usage;
+mod boards;
 mod history;
 mod routines;
 mod schema;
@@ -29,6 +30,7 @@ mod telemetry;
 mod timeline;
 
 pub use agent_usage::Totals;
+pub use boards::StoredSend;
 pub use servers::{SavedServer, StoredServer};
 pub use telemetry::UsageOfModel;
 pub use timeline::{Recorded, RecordedLane, StateSpan};
@@ -237,7 +239,10 @@ impl Store {
         // Outside the migrations: a new one would keep an older Switchyard from opening the
         // database, which these tables do not.
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS item_jobs (item_id TEXT PRIMARY KEY, job_id TEXT NOT NULL);
+            "CREATE TABLE IF NOT EXISTS board_sends (
+                key TEXT PRIMARY KEY, board_id INTEGER NOT NULL, data TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS board_items (item_id TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS item_jobs (item_id TEXT PRIMARY KEY, job_id TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS job_repos (
                 server TEXT NOT NULL, job_id TEXT NOT NULL, path TEXT NOT NULL,
                 PRIMARY KEY (server, job_id));

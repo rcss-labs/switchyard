@@ -66,12 +66,14 @@ public enum Capabilities {
     public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach", attachments = "attachments"
     public static let circles = "circles", collisions = "collisions", limits = "limits", copies = "copies"
     public static let plan = "plan"
+    public static let savedServers = "saved_servers", routines = "routines"
     public static let engineSwitch = "engine_switch"
     public static let awsInbox = "aws_inbox"
     public static let timeline = "timeline", tunnels = "tunnels", logs = "logs"
     public static let servers = "servers"
     public static let calendar = "calendar", hold = "hold"
     public static let launcher = "launcher"
+    public static let jiraBoards = "jira_boards"
     public static let branches = "branches", filesSeen = "files_seen", toolbox = "toolbox", running = "running", bundles = "bundles", account = "account"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
@@ -135,6 +137,7 @@ public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     /// An agent opened another one.
     case agentOpened = "agent_opened"
     case serverNeedsYou = "server_needs_you"
+    case routineProposed = "routine_proposed"
     case limitNear = "limit_near", limitReached = "limit_reached", limitContinued = "limit_continued", limitWaits = "limit_waits"
     // Calendar and held notifications
     case meetingSoon = "meeting_soon", holdSummary = "hold_summary"
@@ -175,6 +178,8 @@ public struct TokenUsage: Codable, Sendable, Equatable, Hashable {
 }
 
 public extension SourceItem {
+    /// Who started a run of somebody else: its second chip. nil for the owner's own, and for other sources.
+    var startedBy: String? { source == .yumdrake ? detail?.chips.dropFirst().first?.text : nil }
     /// The ticket, pull request or run number. A Slack message has only ids that nobody reads.
     var number: String? {
         switch source {
@@ -306,6 +311,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var switching: Switching?
     /// Switching at a limit for this agent; nil while the agent follows Settings.
     public var onLimit: OnLimit?
+    /// The routine that started it.
+    public var routine: SessionRoutine?
 
     /// The session without what changes with every event of the agent.
     var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; s.progress = nil; return s }
@@ -347,7 +354,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
         case otherAgents = "other_agents", openedBy = "opened_by", question, pinned, progress, pullNeedsYou = "pull_needs_you"
         case circles, circlesQuiet = "circles_quiet", limitStop = "limit_stop", copyRemovedAt = "copy_removed_at", files, running, account
-        case engines, switching, onLimit = "on_limit"
+        case engines, switching, onLimit = "on_limit", routine
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -384,6 +391,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         if !engines.isEmpty { try c.encode(engines, forKey: .engines) }
         try c.encodeIfPresent(switching, forKey: .switching)
         try c.encodeIfPresent(onLimit, forKey: .onLimit)
+        try c.encodeIfPresent(routine, forKey: .routine)
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -427,6 +435,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         engines = (try? c.decodeIfPresent([Lossy<EngineTab>].self, forKey: .engines))?.compactMap(\.value) ?? []
         switching = (try? c.decodeIfPresent(Switching.self, forKey: .switching)) ?? nil
         onLimit = (try? c.decodeIfPresent(OnLimit.self, forKey: .onLimit)) ?? nil
+        routine = (try? c.decodeIfPresent(SessionRoutine.self, forKey: .routine)) ?? nil
     }
 }
 
@@ -644,6 +653,11 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var slackTriggerEmoji = "robot_face"
     /// The server of both Yumdrake logins. Empty: none.
     public var yumdrakeUrl = ""
+    /// The boards of the page "Jira boards". nil from an older Core.
+    public var jiraBoards: [JiraBoardChoice]?
+    /// Failed runs of everybody, not only the owner's. nil from an older Core, which does not know the setting. Core keeps
+    /// its own moment from when it went on, which the app neither reads nor sends.
+    public var yumdrakeEveryone: Bool?
     /// `enabled_sources` as Core sends it: a source of a newer Core is kept, and sent back on save.
     private var allSources: [String] = []
     public var enabledSources: [SourceKind] {
@@ -698,6 +712,10 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     /// Switching at a limit for every agent that has no setting of its own. nil from an older Core.
     public var onLimit: OnLimit?
     public init() {}
+    /// The choice of Yumdrake's failures is shown only from a Core that has the setting.
+    public var yumdrakeChoiceShown: Bool { yumdrakeEveryone != nil }
+    /// The choice works only while the Yumdrake source is on.
+    public var yumdrakeChoiceEnabled: Bool { enabledSources.contains(.yumdrake) }
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
         case jiraJql = "jira_jql", slackTriggerEmoji = "slack_trigger_emoji", allSources = "enabled_sources"
@@ -709,8 +727,10 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case teachSuggestions = "teach_suggestions", noticeCircles = "notice_circles", limitNotices = "limit_notices"
         case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
         case planReports = "plan_reports", yumdrakeUrl = "yumdrake_url", teachOpenAgents = "teach_open_agents"
+        case yumdrakeEveryone = "yumdrake_everyone"
         case askAwsIdentity = "ask_aws_identity", accountMarks = "account_marks", toolboxNames = "toolbox_names"
         case aws, calendar, telemetry, launcher
+        case jiraBoards = "jira_boards"
         case onLimit = "on_limit"
     }
     public init(from d: Decoder) throws {
@@ -723,6 +743,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         slackTriggerEmoji = try c.decodeIfPresent(String.self, forKey: .slackTriggerEmoji) ?? def.slackTriggerEmoji
         allSources = try c.decodeIfPresent([String].self, forKey: .allSources) ?? def.allSources
         yumdrakeUrl = try c.decodeIfPresent(String.self, forKey: .yumdrakeUrl) ?? def.yumdrakeUrl
+        yumdrakeEveryone = (try? c.decodeIfPresent(Bool.self, forKey: .yumdrakeEveryone)) ?? nil
         defaultAgent = try c.decodeIfPresent(AgentKind.self, forKey: .defaultAgent) ?? def.defaultAgent
         scratchRoot = try c.decodeIfPresent(String.self, forKey: .scratchRoot) ?? def.scratchRoot
         graduateRoot = try c.decodeIfPresent(String.self, forKey: .graduateRoot) ?? def.graduateRoot
@@ -747,6 +768,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         accountMarks = (try? c.decodeIfPresent([AccountMark].self, forKey: .accountMarks)) ?? nil
         toolboxNames = (try? c.decodeIfPresent([String].self, forKey: .toolboxNames)) ?? nil
         aws = (try? c.decodeIfPresent(AwsSettings.self, forKey: .aws)) ?? nil
+        jiraBoards = (try? c.decodeIfPresent([JiraBoardChoice].self, forKey: .jiraBoards)) ?? nil
         calendar = (try? c.decodeIfPresent(CalendarSettings.self, forKey: .calendar)) ?? nil
         telemetry = (try? c.decodeIfPresent(TelemetrySettings.self, forKey: .telemetry)) ?? nil
         launcher = try c.decodeIfPresent(LauncherSettings.self, forKey: .launcher) ?? def.launcher
@@ -893,6 +915,7 @@ public enum Event: Codable, Sendable, Equatable {
     case updateChanged(UpdateStatus)
     /// A connector's state, account or settings changed; clients re-list.
     case connectorsChanged
+    case boardsChanged(id: UInt64)
     case calendarChanged
     case holdChanged
     case templatesChanged
@@ -900,6 +923,8 @@ public enum Event: Codable, Sendable, Equatable {
     case planChanged
     case tunnelsChanged
     case serversChanged(sessionId: String)
+    case savedServersChanged
+    case routinesChanged
     case logChanged(file: LogFile)
     case logFilterChanged(id: String, filter: LogFilter)
     case copiesChanged(Copies)
@@ -920,6 +945,7 @@ public enum Event: Codable, Sendable, Equatable {
     struct LogData: Codable { var file: LogFile }
     struct LogFilterData: Codable { var id: String; var filter: LogFilter }
     struct TeachData: Codable { var project: String; var open: Int }
+    struct BoardData: Codable { var id: UInt64 }
     struct NoticeSession: Codable { var sessionId: String; enum CodingKeys: String, CodingKey { case sessionId = "session_id" } }
     struct InboxData: Codable { var unseen: UInt32 }
     struct NoticeData: Codable {
@@ -946,6 +972,8 @@ public enum Event: Codable, Sendable, Equatable {
         case "collisions_changed": self = .collisionsChanged
         case "plan_changed": self = .planChanged
         case "tunnels_changed": self = .tunnelsChanged
+        case "saved_servers_changed": self = .savedServersChanged
+        case "routines_changed": self = .routinesChanged
         case "servers_changed": self = .serversChanged(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
         case "log_changed": self = .logChanged(file: try c.decode(LogData.self, forKey: .data).file)
         case "log_filter_changed":
@@ -964,6 +992,7 @@ public enum Event: Codable, Sendable, Equatable {
             self = .terminalType(try c.decode(TerminalTypeRequest.self, forKey: .data))
         case "connectors_changed": self = .connectorsChanged
         case "calendar_changed": self = .calendarChanged
+        case "boards_changed": self = .boardsChanged(id: try c.decode(BoardData.self, forKey: .data).id)
         case "hold_changed": self = .holdChanged
         case "templates_changed": self = .templatesChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
@@ -988,6 +1017,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .projectsChanged: try c.encode("projects_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .boardsChanged(let id): try c.encode("boards_changed", forKey: .type); try c.encode(BoardData(id: id), forKey: .data)
         case .calendarChanged: try c.encode("calendar_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .holdChanged: try c.encode("hold_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .limitsChanged(let limits): try c.encode("limits_changed", forKey: .type); try c.encode(limits, forKey: .data)
@@ -996,6 +1026,8 @@ public enum Event: Codable, Sendable, Equatable {
         case .collisionsChanged: try c.encode("collisions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .planChanged: try c.encode("plan_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .tunnelsChanged: try c.encode("tunnels_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .savedServersChanged: try c.encode("saved_servers_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .routinesChanged: try c.encode("routines_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .serversChanged(let id): try c.encode("servers_changed", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .logChanged(let file): try c.encode("log_changed", forKey: .type); try c.encode(LogData(file: file), forKey: .data)
         case .logFilterChanged(let id, let filter): try c.encode("log_filter_changed", forKey: .type); try c.encode(LogFilterData(id: id, filter: filter), forKey: .data)

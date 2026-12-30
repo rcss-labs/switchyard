@@ -30,6 +30,9 @@ const MOST_SENT: usize = switchyard_runner::wire::MAX_LINE_BYTES - 64 * 1024;
 #[derive(Default)]
 struct Created {
     worktree: Option<(String, String)>,
+    /// The branch made with the worktree, and what it started from. A branch that was there
+    /// before is never named here.
+    branch: Option<(String, String)>,
     scratch: Option<(String, String)>,
     launched: bool,
 }
@@ -139,7 +142,20 @@ impl Engine {
         resume: Option<String>,
         opened_by: Option<OpenedBy>,
     ) -> ApiResult {
-        self.create_session(req, resume, opened_by, None).await
+        self.create_session(req, resume, opened_by, None, |_| {})
+            .await
+    }
+
+    /// The same, with `noted` told the id of the session before its workspace is made.
+    pub(super) async fn sessions_create_noted(
+        &self,
+        req: CreateSession,
+        resume: Option<String>,
+        opened_by: Option<OpenedBy>,
+        noted: impl FnOnce(&str) + Send,
+    ) -> ApiResult {
+        self.create_session(req, resume, opened_by, None, noted)
+            .await
     }
 
     /// The same, also for a run of a routine.
@@ -149,6 +165,7 @@ impl Engine {
         resume: Option<String>,
         opened_by: Option<OpenedBy>,
         routine: Option<RoutineStart>,
+        noted: impl FnOnce(&str) + Send,
     ) -> ApiResult {
         let settings = self.settings();
         let host = req.host.clone().unwrap_or_else(|| LOCAL_HOST.to_string());
@@ -272,12 +289,13 @@ impl Engine {
                 return Err(conflict(why));
             }
         }
+        noted(&id);
         let engine = self.arc();
         tokio::spawn(async move { engine.prepare(id, req).await });
         to_value(&session)
     }
 
-    fn persist_request(&self, id: &str, req: &CreateSession) {
+    pub(super) fn persist_request(&self, id: &str, req: &CreateSession) {
         use std::os::unix::fs::PermissionsExt;
         let dir = self.cfg.requests_dir();
         if std::fs::create_dir_all(&dir).is_ok() {
@@ -375,6 +393,7 @@ impl Engine {
                     .await
                     .map_err(|e| e.0)?;
                 created.worktree = Some((repo_path.clone(), path.clone()));
+                created.branch = Some((branch.clone(), base.clone()));
                 (path, Some(branch), Some(base))
             }
             WorkspaceRequest::Folder { path } => {
@@ -699,6 +718,11 @@ impl Engine {
         self.take_back_bundles(&session, &ws).await;
         if let Some((repo, path)) = &created.worktree {
             let _ = ws.remove_worktree(repo, path, true).await;
+            // Left there, it would stop the retry: git makes no second branch of a name. One
+            // with commits of its own stays.
+            if let Some((branch, base)) = &created.branch {
+                let _ = ws.delete_branch(repo, branch, base).await;
+            }
         }
         if let Some((root, path)) = &created.scratch {
             let _ = ws.discard_scratch(root, path).await;
@@ -1355,6 +1379,10 @@ impl Engine {
                                 Some((repo.clone(), session.path.clone()))
                             }
                             _ => None,
+                        },
+                        branch: match session.agent_started {
+                            false => session.branch.clone().zip(session.base_branch.clone()),
+                            true => None,
                         },
                         scratch: None,
                         launched: true,

@@ -491,12 +491,12 @@ pub fn empty_words(yumdrake: bool, aws: bool) -> (&'static str, &'static str) {
             "New tickets, review requests, marked Slack messages, AWS alarms and unusual costs appear here as the sources are polled.",
         ),
         (true, false) => (
-            "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here.",
-            "New Jira tickets, GitHub review requests, marked Slack messages and your failed Yumdrake runs show up here. Nothing starts until you send an item to an agent.",
+            "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and failed runs here.",
+            "New Jira tickets, GitHub review requests, marked Slack messages and failed Yumdrake runs show up here. Nothing starts until you send an item to an agent.",
         ),
         (true, true) => (
-            "Enable Jira, GitHub, Slack, Yumdrake or AWS in Settings to see assigned tickets, review requests, marked Slack messages, your failed runs, alarms and unusual costs here.",
-            "New Jira tickets, GitHub review requests, marked Slack messages, your failed Yumdrake runs and AWS alarms and unusual costs show up here. Nothing starts until you send an item to an agent.",
+            "Enable Jira, GitHub, Slack, Yumdrake or AWS in Settings to see assigned tickets, review requests, marked Slack messages, failed runs, alarms and unusual costs here.",
+            "New Jira tickets, GitHub review requests, marked Slack messages, failed Yumdrake runs and AWS alarms and unusual costs show up here. Nothing starts until you send an item to an agent.",
         ),
     }
 }

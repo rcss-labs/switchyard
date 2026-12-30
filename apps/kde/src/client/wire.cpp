@@ -350,6 +350,8 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.lastEventAt = parseTime(o.value("last_event_at"));
     s.otherAgents = stringList(o, "other_agents");
     if (const auto by = o.value("opened_by"); by.isObject()) s.openedBy = OpenedBy{str(by.toObject(), "agent"), str(by.toObject(), "host")};
+    if (const auto r = o.value("routine"); r.isObject())
+        s.routine = SessionRoutine{str(r.toObject(), "id"), str(r.toObject(), "name"), str(r.toObject(), "run_id")};
     s.pinned = flag(o, "pinned", false);
     s.copyRemovedAt = parseTime(o.value("copy_removed_at"));
     if (const auto q = o.value("question"); q.isObject()) s.question = Question::fromJson(q.toObject());
@@ -397,6 +399,7 @@ QJsonObject Session::toJson() const
         if (!openedBy->agent.isEmpty()) by.insert("agent", openedBy->agent);
         o.insert("opened_by", by);
     }
+    if (routine) o.insert("routine", QJsonObject{{"id", routine->id}, {"name", routine->name}, {"run_id", routine->runId}});
     if (question) o.insert("question", question->toJson());
     if (pinned) o.insert("pinned", true);
     if (files) o.insert("files", *files);
@@ -545,6 +548,7 @@ Settings Settings::fromJson(const QJsonObject &o)
     s.suggestWorkspace = flag(o, "suggest_workspace", s.suggestWorkspace);
     if (o.value("remote_control").isBool()) s.remoteControl = o.value("remote_control").toBool();
     text("yumdrake_url", s.yumdrakeUrl);
+    if (o.value("yumdrake_everyone").isBool()) s.yumdrakeEveryone = o.value("yumdrake_everyone").toBool();
     if (o.value("teach_open_agents").isBool()) s.teachOpenAgents = o.value("teach_open_agents").toBool();
     if (o.value("on_limit").isObject()) s.onLimit = OnLimit::fromJson(o.value("on_limit").toObject());
     if (o.value("launcher").isObject()) {
@@ -569,6 +573,7 @@ QJsonObject Settings::toJson() const
     if (onLimit) out.insert("on_limit", onLimit->toJson());
     if (remoteControl) out.insert("remote_control", *remoteControl);
     if (!yumdrakeUrl.isEmpty() || received.contains("yumdrake_url")) out.insert("yumdrake_url", yumdrakeUrl);
+    if (yumdrakeEveryone) out.insert("yumdrake_everyone", *yumdrakeEveryone);
     if (teachOpenAgents) out.insert("teach_open_agents", *teachOpenAgents);
     if (launcher) {
         QJsonObject l = received.value("launcher").toObject();
@@ -687,6 +692,8 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
     } else if (type == QLatin1String("log_filter_changed")) {
         e.type = Type::LogFilterChanged;
         e.data = data;
+    } else if (type == QLatin1String("boards_changed")) {
+        e.type = Type::BoardsChanged;
     } else if (type == QLatin1String("plan_changed")) {
         e.type = Type::PlanChanged;
     } else if (type == QLatin1String("teach_changed")) {
@@ -706,6 +713,10 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
         e.type = Type::CalendarChanged;
     } else if (type == QLatin1String("hold_changed")) {
         e.type = Type::HoldChanged;
+    } else if (type == QLatin1String("saved_servers_changed")) {
+        e.type = Type::SavedServersChanged;
+    } else if (type == QLatin1String("routines_changed")) {
+        e.type = Type::RoutinesChanged;
     } else if (type == QLatin1String("servers_changed")) {
         e.type = Type::ServersChanged;
         e.data = data;
