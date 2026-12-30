@@ -111,7 +111,9 @@ static bool showsText(Harness &h, const QString &text)
 static Session sessionOf(const QString &id, const QString &agent, const QJsonObject &more = {})
 {
     QJsonObject o{{"id", id}, {"name", "Tidy the billing exports"}, {"agent", agent}, {"host", "local"}, {"workspace_kind", "scratch"},
-                  {"path", "/home/sam/switchyard/scratch/" + id}, {"state", "running"}, {"created_at", "2026-12-26T08:00:00Z"}};
+                  {"path", "/home/sam/switchyard/scratch/" + id}, {"state", "running"},
+                  // Of today: an agent that nobody used for days sleeps and has no terminal.
+                  {"created_at", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}};
     for (auto it = more.begin(); it != more.end(); ++it) o.insert(it.key(), it.value());
     return *Session::fromJson(o);
 }
