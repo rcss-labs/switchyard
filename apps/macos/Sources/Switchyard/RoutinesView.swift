@@ -17,7 +17,9 @@ struct RoutinesView: View {
                         Button("New routine") { model.add() }.disabled(store.connection != .connected)
                     }
                     if let error = model.error { Text(verbatim: CopyText.visible(error)).foregroundStyle(ItemTone.bad.ink) }
-                    if model.list.isEmpty { Text("No routines yet.").foregroundStyle(.secondary) }
+                    if let problem = model.coreProblem { ProblemLine(text: RoutineWords.lines(problem)) }
+                    ConnectionsUnread()
+                    if model.saysNone { Text("No routines yet.").foregroundStyle(.secondary) }
                     ForEach(model.list) { RoutineCard(routine: $0, now: time.date) }
                 }
                 .padding(16).frame(maxWidth: 900, alignment: .leading).frame(maxWidth: .infinity)
@@ -30,9 +32,10 @@ struct RoutinesView: View {
             model.focus = nil
         } }
         .navigationTitle("Routines")
-        .task(id: store.connection == .connected) {
+        // What Core can do may be known only after the page is up.
+        .task(id: "\(store.connection == .connected) \(model.supported) \(store.servers.savedSupported)") {
             await model.load()
-            await store.servers.load(ServersModel.savedOwner)
+            await model.loadConnections()
         }
         .sheet(item: Binding(get: { model.editor }, set: { if $0 == nil { model.closeEditor() } })) { RoutineForm(editor: $0) }
         .confirmation(model.question, onEnded: { model.questionEnded() })
@@ -118,6 +121,21 @@ private struct RunLine: View {
     }
 }
 
+/// Why the connections are not named and "Approve" is off, and another try.
+private struct ConnectionsUnread: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        if let problem = store.routines.connectionsProblem {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                ProblemLine(text: "The saved connections could not be read: \(CopyText.visible(problem))")
+                Button("Try again") { Task { await store.routines.loadConnections() } }
+                    .controlSize(.small).accessibilityLabel("Try to read the saved connections again")
+            }
+        }
+    }
+}
+
 /// What an agent asks for, apart from what is in use.
 private struct ProposalBlock: View {
     @Environment(AppStore.self) private var store
@@ -129,7 +147,7 @@ private struct ProposalBlock: View {
         let change = routine.approved
         let name = CopyText.visible(routine.name)
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: "\(change ? "A change proposed" : "Proposed") by the agent \(CopyText.visible(proposal.by)). Not in use.")
+            Text(verbatim: "\(change ? "A change proposed" : "Proposed") by the agent \(RoutineWords.lines(CopyText.visible(proposal.by))). Not in use.")
                 .font(.callout.weight(.semibold)).foregroundStyle(ItemTone.attention.ink)
             ForEach(RoutineWords.approval(of: proposal.routine, approved: change ? routine.input : nil, names: model.connectionWords)) { row in
                 VStack(alignment: .leading, spacing: 1) {
@@ -143,9 +161,10 @@ private struct ProposalBlock: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            if !proposal.routine.connections.isEmpty { ConnectionsUnread() }
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                Button("Reject") { Task { await model.reject(routine) } }.disabled(model.isBusy(routine.id)).accessibilityLabel("Reject, \(name)")
+                Button("Reject") { Task { await model.reject(routine) } }.disabled(model.isBusy(routine.id) || !model.isArmed(routine)).accessibilityLabel("Reject, \(name)")
                 Button("Approve") { Task { await model.approve(routine) } }
                     .disabled(model.isBusy(routine.id) || !model.canApprove(routine)).accessibilityLabel("Approve, \(name)")
             }
@@ -153,8 +172,8 @@ private struct ProposalBlock: View {
         }
         .padding(8).frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(.quinary))
-        // A changed proposal is a new one: "Approve" waits again.
-        .task(id: proposal.at) { await model.holdProposal(routine.id, at: proposal.at) }
+        // Whatever changes here is read before it can be answered.
+        .task(id: model.onScreen(routine)) { await model.holdProposal(routine) }
     }
 
     private func value(_ words: String) -> Text { Text(verbatim: words).font(.callout) }
@@ -177,13 +196,14 @@ private struct RoutineForm: View {
                 }
                 schedule
                 Picker("Agent", selection: $editor.draft.agent) {
-                    ForEach(store.agentKinds.offered(keeping: draft.agent).filter { $0.rawValue != "opencode" }, id: \.self) {
-                        Text(store.agentKinds.name(of: $0)).tag($0)
+                    Text("The default agent").tag(AgentKind?.none)
+                    ForEach(store.agentKinds.offered(keeping: draft.agent ?? store.settings.defaultAgent).filter { $0.rawValue != "opencode" }, id: \.self) {
+                        Text(store.agentKinds.name(of: $0)).tag(AgentKind?.some($0))
                     }
                 }
                 place
                 connections
-                RemoteControlToggle(agent: draft.agent, choice: $editor.draft.remoteControl)
+                RemoteControlToggle(agent: draft.agent ?? store.settings.defaultAgent, choice: $editor.draft.remoteControl)
                 note("The routine's agent runs as you. yard reaches only what you choose here; this computer's own ssh is not limited. The agent's own permissions may ask, then the run waits for you.")
             }
             .formStyle(.grouped)

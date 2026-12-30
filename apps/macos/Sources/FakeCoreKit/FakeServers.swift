@@ -9,6 +9,9 @@ public final class FakeServers: @unchecked Sendable {
     var offered = false
     /// false: a Core without saved connections.
     var savedOffered = false
+    private var savedBroken: String?
+    /// `saved_servers.list` fails with these words; nil: it works again.
+    public func failSaved(_ words: String?) { lock.withLock { savedBroken = words } }
     var lists: [String: [AgentServer]] = [:]
     /// The agents whose list says that no RDP program was found.
     var withoutProgram: Set<String> = []
@@ -105,6 +108,7 @@ public final class FakeServers: @unchecked Sendable {
         guard method == called ? offered : savedOffered else { throw RPCFailure(-32601, "unknown method \(method)") }
         func text(_ key: String) -> String? { params[key]?.stringValue }
         let id = session.id
+        if called == "saved_servers.list", let savedBroken { throw RPCFailure(-32603, savedBroken) }
         if method != "servers.list" { calls.append((called, params)) }
         var list = lists[id] ?? []
         func index() throws -> Int {
