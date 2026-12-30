@@ -111,13 +111,21 @@ void FakeDaemon::setServer(const QString &session, const QString &id, const QJso
 
 void FakeDaemon::installServers()
 {
+    // The connections of Settings answer as the list of an owner "saved", under their own names.
+    const auto handle = [this](const QString &method, const FakeServer::Handler &handler) {
+        m_server.setHandler("servers." + method, handler);
+        m_server.setHandler("saved_servers." + method, [handler](QJsonObject p) {
+            p.insert("session_id", "saved");
+            return handler(p);
+        });
+    };
     const auto listOf = [this](const QJsonObject &p) {
         const QString session = p.value("session_id").toString();
         if (!serverLists.contains(session)) serverLists.insert(session, answerOf());
         return serverLists.value(session);
     };
-    m_server.setHandler("servers.list", [listOf](const QJsonObject &p) { return FakeReply::ok(listOf(p)); });
-    m_server.setHandler("servers.save", [this, listOf](const QJsonObject &p) {
+    handle("list", [listOf](const QJsonObject &p) { return FakeReply::ok(listOf(p)); });
+    handle("save", [this, listOf](const QJsonObject &p) {
         serverSaves << p;
         if (serverSaveDeferred) return FakeReply::defer();
         if (serverSaveFailure) {
@@ -147,7 +155,7 @@ void FakeDaemon::installServers()
         serverLists.insert(p.value("session_id").toString(), list);
         return FakeReply::ok(list);
     });
-    m_server.setHandler("servers.remove", [this, listOf](const QJsonObject &p) {
+    handle("remove", [this, listOf](const QJsonObject &p) {
         serverRemovals << p;
         QJsonObject list = listOf(p);
         QJsonArray kept;
@@ -157,7 +165,7 @@ void FakeDaemon::installServers()
         serverLists.insert(p.value("session_id").toString(), list);
         return FakeReply::ok(list);
     });
-    m_server.setHandler("servers.accept_key", [this, listOf](const QJsonObject &p) {
+    handle("accept_key", [this, listOf](const QJsonObject &p) {
         serverAccepts << p;
         if (serverAcceptDeferred) return FakeReply::defer();
         const QString session = p.value("session_id").toString(), id = p.value("id").toString();
@@ -170,7 +178,7 @@ void FakeDaemon::installServers()
         }
         return FakeReply::ok(serverLists.value(session));
     });
-    m_server.setHandler("servers.try", [this, listOf](const QJsonObject &p) {
+    handle("try", [this, listOf](const QJsonObject &p) {
         serverTries << p;
         if (serverTryFailure) return FakeReply::error(serverTryFailure->first, serverTryFailure->second);
         if (tryDeferred) return FakeReply::defer();
@@ -179,7 +187,7 @@ void FakeDaemon::installServers()
         setServer(session, p.value("id").toString(), {{"state", "ready"}, {"problem", QJsonValue::Null}, {"worked_at", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}});
         return FakeReply::ok(serverLists.value(session));
     });
-    m_server.setHandler("servers.open", [this](const QJsonObject &p) {
+    handle("open", [this](const QJsonObject &p) {
         serverOpens << p;
         if (serverOpenFailure) return FakeReply::error(serverOpenFailure->first, serverOpenFailure->second);
         return FakeReply::ok(QJsonObject{{"argv", QJsonArray::fromStringList(serverOpenArgv)}});

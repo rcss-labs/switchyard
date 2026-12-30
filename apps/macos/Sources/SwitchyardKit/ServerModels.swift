@@ -114,6 +114,8 @@ public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
     public var limits: ServerLimits?
     public var hide: [String]?
     public var access: ServerAccess?
+    /// In an agent's list only: it is saved in Settings and lent to the agent.
+    public var saved: Bool?
 
     public init(id: String, name: String, proto: String, address: String, port: Int? = nil, user: String? = nil, auth: String,
                 keyFile: String? = nil, hasSecret: Bool = false, hostKey: ServerHostKey = ServerHostKey(), state: String = "new",
@@ -129,8 +131,11 @@ public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, name, proto = "protocol", address, port, user, auth, keyFile = "key_file", hasSecret = "has_secret"
         case hostKey = "host_key", state, problem, workedAt = "worked_at"
-        case database, tls, through, aws, limits, hide, access
+        case database, tls, through, aws, limits, hide, access, saved
     }
+
+    /// It is changed in Settings, and Core refuses a change from the agent's panel.
+    public var isLent: Bool { saved == true }
 
     public var protocolWord: String {
         switch proto {
@@ -201,7 +206,7 @@ public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
 
     /// A finished agent's list has no buttons. A protocol this app or this Core does not know is not tried or opened.
     public func actions(in view: AgentServers, finished: Bool) -> ServerActions {
-        guard !finished else { return ServerActions() }
+        guard !finished, !isLent else { return ServerActions() }
         let known = view.offeredProtocols.contains(proto) || view.offeredDatabaseProtocols.contains(proto)
         return ServerActions(edit: true, remove: true, test: known && view.usable, open: known && proto == "rdp" && view.usable)
     }

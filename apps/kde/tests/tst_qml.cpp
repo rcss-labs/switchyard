@@ -588,6 +588,83 @@ private slots:
     // The pointer is the process's, not the test's: left over a window's place, the next window has something hovered.
     void cleanup() { QCursor::setPos(-10000, -10000); }
 
+    // docs/api.md "Routines": no page without the capability; a proposal is approved only as it was shown, and never
+    // looks active before that.
+    void routinesAreShownOnlyWithTheirCapabilityAndAProposalIsApprovedAsShown()
+    {
+        {
+            Harness s;
+            QVERIFY(s.waitConnected());
+            s.settle(300);
+            QVERIFY(!shown(s, "routinesRow"));
+            s.openSettings("connections");
+            QVERIFY(!shown(s, "settingsTab-connections"));
+            QVERIFY(!shown(s, "connectionsPane"));
+        }
+        Harness s(true, false);
+        s.daemon.seedRoutines();
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "routinesRow"));
+        click(s, "routinesRow");
+        QTRY_VERIFY(shown(s, "routine_r2"));
+        QVERIFY(!shown(s, "routineOn-r2") && !shown(s, "routineRunNow-r2"));
+        QCOMPARE(wordsOf(s, "routineStatus-r2"), QString("Proposed. It does not run until you approve it."));
+        // An agent's words are never markup.
+        QCOMPARE(wordsOf(s, "routineName-r2"), QString("Nightly <b>check</b>"));
+        QCOMPARE(s.itemNamed("routineName-r2")->property("textFormat").toInt(), int(Qt::PlainText));
+        // Not at once: a click meant for what stood there before approves nothing.
+        QTRY_VERIFY(s.itemNamed("routineApprove-r1")->isEnabled());
+        QVERIFY(press(s, "routineApprove-r1"));
+        QTRY_COMPARE(s.server.countOf("routines.approve"), 1);
+        for (const auto &[method, params] : s.server.requests())
+            if (method == "routines.approve") QCOMPARE(params, (QJsonObject{{"id", "r1"}, {"at", "2026-12-30T10:00:00.123456Z"}}));
+        QJsonObject changed = s.daemon.routineList.at(0).toObject();
+        QJsonObject proposal = changed.value("proposal").toObject();
+        proposal.insert("at", "2026-12-30T12:00:00Z");
+        changed.insert("proposal", proposal);
+        s.daemon.routineList.replace(0, changed);
+        s.daemon.routinesChanged();
+        QTRY_VERIFY(!s.itemNamed("routineApprove-r1")->isEnabled());
+
+        click(s, "routineNew");
+        QTRY_VERIFY(isOpen(s, "routineForm"));
+        write(s, "routineFormName", "Nightly");
+        write(s, "routineFormPrompt", "Look at the logs.");
+        QCOMPARE(wordsOf(s, "routineFormProblem"), QString());
+        QVERIFY(press(s, "routineFormButtonsAccept"));
+        QTRY_COMPARE(s.server.countOf("routines.save"), 1);
+        QTRY_VERIFY(!isOpen(s, "routineForm"));
+
+        s.openSettings("connections");
+        QTRY_VERIFY(shown(s, "connectionsPane"));
+        QTRY_VERIFY(shown(s, "server_v1"));
+        QVERIFY(press(s, "serverRemove-v1"));
+        QTRY_VERIFY(isOpen(s, "connectionRemove"));
+        QVERIFY(wordsOf(s, "serverRemoveText").endsWith("Used by the routine Morning report: the next run needs you."));
+        closed(s, "connectionRemove");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // docs/api.md "Routines": the notice of a proposal is shown as others, and a click leads to it.
+    void theNoticeOfAProposedRoutineLeadsToIt()
+    {
+        Harness s(true, false);
+        QList<KNotification *> sent; // without a sender a test's notification is closed at once
+        s.window->setNotificationSender([&](KNotification *n) { sent << n; }, [](KNotification *) {});
+        s.daemon.seedRoutines();
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        s.settle(600);
+        s.daemon.pushNotice("routine_proposed", "Nightly <b>check</b>", "helper proposes a routine.", "s3");
+        QTRY_VERIFY(s.window->lastNotification() && s.window->lastNotification()->defaultAction());
+        QCOMPARE(s.window->lastNotification()->title(), QString("Nightly &lt;b&gt;check&lt;/b&gt;"));
+        Q_EMIT s.window->lastNotification()->defaultAction()->activated();
+        QTRY_COMPARE(s.controller.section(), QString("routines"));
+        QVERIFY(s.controller.selectedAgentId().isEmpty());
+        QTRY_VERIFY(s.itemNamed("routineReject-r2") && s.itemNamed("routineReject-r2")->hasActiveFocus());
+    }
+
     void everyQmlFileCompiles()
     {
         QQmlEngine engine;

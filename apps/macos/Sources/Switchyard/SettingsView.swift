@@ -4,13 +4,13 @@ import SwitchyardKit
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @AppStorage("settings.pane") private var paneName = SettingsPage.general.rawValue
-    private var page: SettingsPage { .chosen(paneName, templates: store.templates.supported, disk: store.copies.supported, telemetry: telemetry.supported) }
+    private var page: SettingsPage { .chosen(paneName, templates: store.templates.supported, disk: store.copies.supported, telemetry: telemetry.supported, connections: store.servers.savedSupported) }
     @State private var telemetry = TelemetryPageModel()
     @State private var narrow = false
 
     var body: some View {
         HStack(spacing: 0) {
-            SettingsMenu(pages: SettingsPage.shown(templates: store.templates.supported, disk: store.copies.supported, telemetry: telemetry.supported), chosen: page,
+            SettingsMenu(pages: SettingsPage.shown(templates: store.templates.supported, disk: store.copies.supported, telemetry: telemetry.supported, connections: store.servers.savedSupported), chosen: page,
                          unsaved: { store.hasUnsaved($0) }, select: { paneName = $0.rawValue })
                 .frame(width: narrow ? 180 : 216)
             Brand.line.frame(width: 1)
@@ -20,6 +20,7 @@ struct SettingsView: View {
                 case .sources: SettingsDraft(page: .sources) { SourcesPane(draft: $0) }
                 case .agents: AgentsPane()
                 case .repositories: RepositoriesPane()
+                case .connections: ConnectionsPane()
                 case .credentials: CredentialsPane()
                 case .hosts: HostsView(embedded: true)
                 case .finish: SettingsDraft(page: .finish) { FinishPane(draft: $0) }

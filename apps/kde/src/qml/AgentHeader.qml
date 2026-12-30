@@ -104,6 +104,13 @@ Item {
                         : header.agent.state === "running" ? "good"
                         : header.agent.state === "review" || header.agent.state === "preparing" ? "info" : ""
                 }
+                Pill {
+                    objectName: "headerRoutine"
+                    visible: !!header.agent.routine
+                    text: header.agent.routine || ""
+                    tone: "info"
+                    Accessible.name: "Started by the routine " + text
+                }
                 Item { Layout.fillWidth: true }
             }
             RowLayout {

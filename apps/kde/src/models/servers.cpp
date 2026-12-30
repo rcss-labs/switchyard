@@ -94,8 +94,17 @@ QVariantMap databaseOf(const QJsonObject &s, const QHash<QString, QString> &name
 }
 }
 
-ServersController::ServersController(RpcFunction rpc, AgentLookup session, QObject *parent)
-    : Instrument(std::move(rpc), std::move(session), parent), m_rows(this) {}
+ServersController::ServersController(RpcFunction rpc, AgentLookup session, QObject *parent, bool saved)
+    : Instrument(std::move(rpc), std::move(session), parent), m_saved(saved), m_rows(this)
+{
+    if (saved) m_agent = QStringLiteral("saved"), m_shown = true;
+}
+
+void ServersController::call(const char *method, QJsonObject params, std::function<void(const RpcResult &)> done)
+{
+    if (!m_saved) params.insert("session_id", m_agent);
+    m_rpc(QLatin1String(m_saved ? "saved_servers." : "servers.") + QLatin1String(method), params, std::move(done));
+}
 
 // A desktop that is open stays open when Switchyard is closed: its program is let go, not ended.
 ServersController::~ServersController()
@@ -110,7 +119,8 @@ QVariantMap ServersController::view() const
 {
     QStringList protocols;
     for (const auto &value : m_answer.value("protocols").toArray()) // what Core can do and this app can fill in
-        if (const QString word = value.toString(); word == QLatin1String("ssh") || word == QLatin1String("rdp")) protocols << word;
+        // An agent cannot work with a desktop, so none is saved.
+        if (const QString word = value.toString(); word == QLatin1String("ssh") || (word == QLatin1String("rdp") && !m_saved)) protocols << word;
     QVariantList sshServers;
     bool hasDatabase = !databaseProtocols().isEmpty(); // offered, or one in the list
     for (const auto &value : m_answer.value("servers").toArray()) {
@@ -216,7 +226,7 @@ void ServersController::reload()
 {
     if (!m_shown || !m_supported || m_agent.isEmpty()) return;
     const int asked = ++m_asked;
-    m_rpc(QStringLiteral("servers.list"), {{"session_id", m_agent}}, [this, agent = m_agent, asked](const RpcResult &r) {
+    call("list", {}, [this, agent = m_agent, asked](const RpcResult &r) {
         if (agent != m_agent || asked <= m_taken) return;
         if (r.ok) return take(agent, asked, r.result.toObject());
         m_error = shownText(r.errorMessage);
@@ -316,6 +326,8 @@ void ServersController::rebuild()
                                    {"accept", accept},
                                    {"trying", trying},
                                    {"busy", m_busy.contains(keyOf(id))},
+                                   // Saved in Settings and lent to this agent: it is changed there.
+                                   {"lent", s.value("saved").toBool()},
                                    {"opening", m_opening.contains(keyOf(id))},
                                    {"note", m_problems.value(keyOf(id))}};
         data.insert(databaseOf(database ? s : QJsonObject(), names));
@@ -343,7 +355,7 @@ void ServersController::save(int number, const QVariantMap &form, const QString 
     if (const QString user = typed("user"); !user.isEmpty()) server.insert("user", user);
     const bool takesSecret = auth == QLatin1String("password") || auth == QLatin1String("key_file");
     if (auth == QLatin1String("key_file")) server.insert("key_file", typed("keyFile"));
-    QJsonObject params{{"session_id", m_agent}, {"server", server}};
+    QJsonObject params{{"server", server}};
     if (takesSecret && !secret.isEmpty()) params.insert("secret", secret);
     else if (takesSecret && forgetSecret) params.insert("forget_secret", true);
     submit(number, id, name, params, andTry);
@@ -374,7 +386,7 @@ void ServersController::saveDatabase(int number, const QVariantMap &form, const 
     for (const QString &pattern : typed("hide").split(',', Qt::SkipEmptyParts))
         if (const QString word = pattern.trimmed(); !word.isEmpty()) hide << word;
     if (!hide.isEmpty()) server.insert("hide", hide);
-    QJsonObject params{{"session_id", m_agent}, {"server", server}};
+    QJsonObject params{{"server", server}};
     if (!aws && !secret.isEmpty()) params.insert("secret", secret);
     else if (!aws && forgetSecret) params.insert("forget_secret", true);
     submit(number, id, name, params, andTry);
@@ -408,7 +420,7 @@ void ServersController::submit(int number, const QString &id, const QString &nam
     }
 
     const int asked = ++m_asked;
-    m_rpc(QStringLiteral("servers.save"), params, [this, number, agent = m_agent, key, asked, id, name, andTry](const RpcResult &r) {
+    call("save", params, [this, number, agent = m_agent, key, asked, id, name, andTry](const RpcResult &r) {
         m_busy.remove(key);
         if (agent != m_agent) return; // the form it came from is gone
         rebuild();
@@ -438,7 +450,7 @@ void ServersController::tryServer(const QString &id)
     m_problems.remove(key);
     rebuild();
     const int asked = ++m_asked;
-    m_rpc(QStringLiteral("servers.try"), {{"session_id", m_agent}, {"id", id}}, [this, agent = m_agent, key, asked](const RpcResult &r) {
+    call("try", {{"id", id}}, [this, agent = m_agent, key, asked](const RpcResult &r) {
         m_trying.remove(key);
         m_busy.remove(key);
         if (!r.ok) m_problems.insert(key, shownText(r.errorMessage));
@@ -454,12 +466,11 @@ void ServersController::send(const QString &method, const QString &id, QJsonObje
     const QString key = keyOf(id);
     if (m_busy.contains(key)) return;
     m_busy.insert(key);
-    params.insert("session_id", m_agent);
     params.insert("id", id);
     m_problems.remove(key);
     rebuild();
     const int asked = ++m_asked;
-    m_rpc(method, params, [this, agent = m_agent, key, asked](const RpcResult &r) {
+    call(method.toLatin1().constData(), params, [this, agent = m_agent, key, asked](const RpcResult &r) {
         m_busy.remove(key);
         if (!r.ok) m_problems.insert(key, shownText(r.errorMessage));
         if (agent != m_agent) return;
@@ -474,10 +485,10 @@ void ServersController::send(const QString &method, const QString &id, QJsonObje
 
 void ServersController::acceptKey(const QString &id, const QString &fingerprint)
 {
-    send(QStringLiteral("servers.accept_key"), id, {{"fingerprint", fingerprint}});
+    send(QStringLiteral("accept_key"), id, {{"fingerprint", fingerprint}});
 }
 
-void ServersController::remove(const QString &id) { send(QStringLiteral("servers.remove"), id, {}); }
+void ServersController::remove(const QString &id) { send(QStringLiteral("remove"), id, {}); }
 
 void ServersController::open(const QString &id)
 {

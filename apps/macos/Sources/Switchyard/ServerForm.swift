@@ -6,7 +6,8 @@ import SwitchyardKit
 struct ServerForm: View {
     @Environment(AppStore.self) private var store
     @Bindable var editor: ServerEditor
-    let session: Session
+    /// nil for a connection saved in Settings: it is of this computer.
+    let session: Session?
     @FocusState private var focused: ServerField?
     @State private var revealed = false
     /// The sheet's own window: the key window can be another by the time the form goes.
@@ -15,7 +16,7 @@ struct ServerForm: View {
     @State private var fieldsHeight: CGFloat = 0
 
     private var view: AgentServers { store.servers.of(editor.session) ?? AgentServers() }
-    private var remote: Bool { session.host != localHostName }
+    private var remote: Bool { session.map { $0.host != localHostName } ?? false }
     private var rdp: Bool { editor.draft.proto == "rdp" }
 
     var body: some View {

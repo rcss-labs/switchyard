@@ -7,6 +7,8 @@ public final class FakeServers: @unchecked Sendable {
     let lock = NSLock()
     /// false: a Core without the capability.
     var offered = false
+    /// false: a Core without saved connections.
+    var savedOffered = false
     var lists: [String: [AgentServer]] = [:]
     /// The agents whose list says that no RDP program was found.
     var withoutProgram: Set<String> = []
@@ -92,12 +94,18 @@ public final class FakeServers: @unchecked Sendable {
         return view
     }
 
-    func handle(_ method: String, _ params: JSONValue, session: Session) throws -> JSONValue {
+    /// `saved_servers.*`: the same list, of the owner "saved", which needs no running agent.
+    func handleSaved(_ method: String, _ params: JSONValue) throws -> JSONValue {
+        try handle(method, params, session: Session(id: ServersModel.savedOwner, name: "", state: .running))
+    }
+
+    func handle(_ called: String, _ params: JSONValue, session: Session) throws -> JSONValue {
         lock.lock(); defer { lock.unlock() }
-        guard offered else { throw RPCFailure(-32601, "unknown method \(method)") }
+        let method = called.replacingOccurrences(of: "saved_servers.", with: "servers.")
+        guard method == called ? offered : savedOffered else { throw RPCFailure(-32601, "unknown method \(method)") }
         func text(_ key: String) -> String? { params[key]?.stringValue }
         let id = session.id
-        if method != "servers.list" { calls.append((method, params)) }
+        if method != "servers.list" { calls.append((called, params)) }
         var list = lists[id] ?? []
         func index() throws -> Int {
             guard let i = list.firstIndex(where: { $0.id == text("id") }) else { throw RPCFailure(CoreError.notFoundCode, "no such server") }

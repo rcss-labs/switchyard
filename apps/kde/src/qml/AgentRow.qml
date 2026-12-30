@@ -28,6 +28,7 @@ T.ItemDelegate {
     required property var account
     required property int running
     required property var filesSeen
+    required property string routine
     /// Every engine has a tab: there is no other one to continue with.
     required property bool allEngines
     signal opened()
@@ -215,6 +216,20 @@ T.ItemDelegate {
                 text: row.running === 1 ? "1 server" : row.running + " servers"
                 // Its own click: it leads to Left running, not to the agent.
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: row.leftRunningRequested() }
+            }
+            RowLayout {
+                visible: row.routine !== ""
+                Layout.fillWidth: true
+                spacing: Look.xs
+                Glyph { source: "media-playlist-repeat"; size: 12; color: Look.quiet }
+                Words {
+                    objectName: "rowRoutine_" + row.agentId
+                    Layout.fillWidth: true
+                    small: true
+                    quiet: true
+                    text: row.routine
+                    Accessible.name: "Routine " + text
+                }
             }
             AccountMarks { Layout.fillWidth: true; account: row.account; namedOnly: true; prefix: "rowMark_" + row.agentId + "_" }
             Pill {

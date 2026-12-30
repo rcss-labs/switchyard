@@ -581,7 +581,9 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
     const bool pull = kind.startsWith(QLatin1String("pull_request_")) && !sessionId.isEmpty();
     const bool state = !sessionId.isEmpty()
         && (waiting || kind == QLatin1String("agent_finished") || kind == QLatin1String("agent_failed"));
-    const QPair<QString, QString> slot{sessionId, pull ? kind : kind + connector};
+    // Two proposals of one agent are two notices.
+    const bool proposed = kind == QLatin1String("routine_proposed");
+    const QPair<QString, QString> slot{sessionId, pull ? kind : proposed ? kind + title : kind + connector};
     QStringList words{title, plan.body};
     for (const sy::NoticeButton &button : std::as_const(plan.buttons)) words << button.label;
     const QString said = words.join(QLatin1Char('\n')); // what Plasma compares
@@ -602,7 +604,15 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
     n->setText(plan.body.toHtmlEscaped());
     n->setIconName(QStringLiteral("com.rcsslabs.switchyard"));
     n->setUrgency(kind == QLatin1String("waiting_on_you") ? KNotification::HighUrgency : KNotification::DefaultUrgency);
-    if (!sessionId.isEmpty()) {
+    if (proposed) {
+        // It leads to what there is to approve, not to the agent that asked.
+        auto *open = n->addDefaultAction(QStringLiteral("Open"));
+        connect(open, &KNotificationAction::activated, this, [this, title] {
+            if (!isActiveWindow()) m_controller->plan()->keepUnseen(); // as in showAgent
+            showMainWindow();
+            m_controller->showRoutine(title);
+        });
+    } else if (!sessionId.isEmpty()) {
         auto *open = n->addDefaultAction(QStringLiteral("Open"));
         connect(open, &KNotificationAction::activated, this, [this, sessionId, waiting, pull] {
             if (waiting) openAsked(sessionId);
