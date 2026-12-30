@@ -204,6 +204,10 @@ public final class FakeCoreState: @unchecked Sendable {
     public internal(set) var lastCreateParams: JSONValue?
     /// nil: the setting is absent, as in an older Core.
     public func setRemoteControlSetting(_ value: Bool?) { lock.withLock { settings.remoteControl = value } }
+    /// nil: the setting is absent, as in an older Core.
+    public func setYumdrakeEveryoneSetting(_ value: Bool?) { lock.withLock { settings.yumdrakeEveryone = value } }
+    /// `settings.save` refuses a change of `yumdrake_everyone` with this message.
+    public var everyoneRefusal: String?
     public internal(set) var machineStatusCalls = 0
     public internal(set) var lastMachinePeriod: MachinePeriod?
     /// true: a usage.history of more than 30 days fails, to see that the screen does not depend on it.
@@ -611,6 +615,7 @@ public final class FakeCoreState: @unchecked Sendable {
             let merged = JSONValue.object(connectEnabled ? stored.merging(sent) { $1 } : sent)
             let s = try CoreJSON.decoder.decode(CoreSettings.self, from: try CoreJSON.encoder.encode(merged))
             if let amount = s.aws?.costMinUsd, amount < 0 { throw RPCFailure(-32602, "cost_min_usd must be 0 or more") }
+            if let everyoneRefusal, sent["yumdrake_everyone"] != nil { throw RPCFailure(-32602, everyoneRefusal) }
             try checkProgramPath(.claude, s.claudePath, was: old.claudePath)
             try checkProgramPath(.codex, s.codexPath, was: old.codexPath)
             try checkProgramPath(.openCode, s.opencodePath ?? "", was: old.opencodePath ?? "")

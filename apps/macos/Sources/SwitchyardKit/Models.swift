@@ -644,6 +644,9 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var slackTriggerEmoji = "robot_face"
     /// The server of both Yumdrake logins. Empty: none.
     public var yumdrakeUrl = ""
+    /// Failed runs of everybody, not only the owner's. nil from an older Core, which does not know the setting. Core keeps
+    /// its own moment from when it went on, which the app neither reads nor sends.
+    public var yumdrakeEveryone: Bool?
     /// `enabled_sources` as Core sends it: a source of a newer Core is kept, and sent back on save.
     private var allSources: [String] = []
     public var enabledSources: [SourceKind] {
@@ -698,6 +701,10 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     /// Switching at a limit for every agent that has no setting of its own. nil from an older Core.
     public var onLimit: OnLimit?
     public init() {}
+    /// The choice of Yumdrake's failures is shown only from a Core that has the setting.
+    public var yumdrakeChoiceShown: Bool { yumdrakeEveryone != nil }
+    /// The choice works only while the Yumdrake source is on.
+    public var yumdrakeChoiceEnabled: Bool { enabledSources.contains(.yumdrake) }
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
         case jiraJql = "jira_jql", slackTriggerEmoji = "slack_trigger_emoji", allSources = "enabled_sources"
@@ -709,6 +716,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case teachSuggestions = "teach_suggestions", noticeCircles = "notice_circles", limitNotices = "limit_notices"
         case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
         case planReports = "plan_reports", yumdrakeUrl = "yumdrake_url", teachOpenAgents = "teach_open_agents"
+        case yumdrakeEveryone = "yumdrake_everyone"
         case askAwsIdentity = "ask_aws_identity", accountMarks = "account_marks", toolboxNames = "toolbox_names"
         case aws, calendar, telemetry, launcher
         case onLimit = "on_limit"
@@ -723,6 +731,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         slackTriggerEmoji = try c.decodeIfPresent(String.self, forKey: .slackTriggerEmoji) ?? def.slackTriggerEmoji
         allSources = try c.decodeIfPresent([String].self, forKey: .allSources) ?? def.allSources
         yumdrakeUrl = try c.decodeIfPresent(String.self, forKey: .yumdrakeUrl) ?? def.yumdrakeUrl
+        yumdrakeEveryone = (try? c.decodeIfPresent(Bool.self, forKey: .yumdrakeEveryone)) ?? nil
         defaultAgent = try c.decodeIfPresent(AgentKind.self, forKey: .defaultAgent) ?? def.defaultAgent
         scratchRoot = try c.decodeIfPresent(String.self, forKey: .scratchRoot) ?? def.scratchRoot
         graduateRoot = try c.decodeIfPresent(String.self, forKey: .graduateRoot) ?? def.graduateRoot

@@ -374,6 +374,9 @@ struct Settings {
     /// New Claude Code agents can be followed and steered from claude.ai and the Claude app. None: this Core does not have
     /// the setting, so the app offers no switch for it.
     std::optional<bool> remoteControl;
+    /// Failed Yumdrake runs of everybody, not only the owner's. None: this Core does not have the choice.
+    /// `yumdrake_everyone_since` is Core's own and only passes through `received`.
+    std::optional<bool> yumdrakeEveryone;
     /// Everything Core sent, kept so a save returns the fields this app does not model (claude_path, codex_path, ...). Core fills a missing field with its default, so dropping one would reset the owner's choice.
     QJsonObject received;
     /// The server of both Yumdrake logins; empty when there is none.

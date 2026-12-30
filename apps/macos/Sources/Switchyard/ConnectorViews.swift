@@ -70,6 +70,15 @@ struct YumdrakeCardSection: View {
                     }
                 }
                 Toggle("Failed runs in the Inbox", isOn: $draft.shows(.yumdrake))
+                // An older Core has no such setting: the choice is not shown, and nothing is saved for it.
+                if draft.yumdrakeChoiceShown {
+                    Picker("Whose failed runs", selection: Binding(get: { draft.yumdrakeEveryone ?? false }, set: { draft.yumdrakeEveryone = $0 })) {
+                        Text("Only my failures").tag(false)
+                        Text("Failures from all users").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!draft.yumdrakeChoiceEnabled)
+                }
                 Text(ConnectorCard.yumdrakeHelp).font(.caption).foregroundStyle(Brand.quietInk).fixedSize(horizontal: false, vertical: true)
             } header: {
                 Text("Yumdrake")
