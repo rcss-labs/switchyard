@@ -13,6 +13,9 @@ pub(in crate::engine) struct Taught {
     pub plan: bool,
     /// How to open and list other agents.
     pub open_agents: bool,
+    /// Told with `open_agents`: how to propose a routine, which only an agent of Core's
+    /// computer can.
+    pub routines: bool,
     /// That the `yumdrake` command is signed in.
     pub yumdrake: Option<SignedIn>,
     /// That the user can give it servers, and how one is reached.
@@ -35,7 +38,9 @@ pub(in crate::engine) enum SignedIn {
 pub(in crate::engine) fn taught_text(parts: &Taught, yard: &str) -> Option<String> {
     let told = [
         parts.plan.then(|| super::plan::plan_text(yard)),
-        parts.open_agents.then(|| open_agents_text(yard)),
+        parts
+            .open_agents
+            .then(|| open_agents_text(yard, parts.routines)),
         parts.yumdrake.as_ref().map(yumdrake_text),
         parts
             .servers
@@ -48,13 +53,21 @@ pub(in crate::engine) fn taught_text(parts: &Taught, yard: &str) -> Option<Strin
     (!told.is_empty()).then(|| told.join("\n\n"))
 }
 
-fn open_agents_text(yard: &str) -> String {
+fn open_agents_text(yard: &str, routines: bool) -> String {
     let yard = super::plan::quoted(yard);
-    format!(
+    let mut text = format!(
         "Switchyard can open other agents. `{yard} new --repo PATH --name NAME --prompt TEXT` \
          opens one in a new worktree of that repository, and `{yard} list` lists them. The new \
          agent knows only what the prompt says. Open one when the user asks for it."
-    )
+    );
+    if routines {
+        text += &format!(
+            " When the user asks for a routine, an agent that starts by itself at set times, \
+             propose it with `{yard} routine add` (`--help` says how). It runs only after they \
+             approve it."
+        );
+    }
+    text
 }
 
 const YUMDRAKE_TEXT: &str =
@@ -134,6 +147,7 @@ impl Engine {
         Taught {
             plan: settings.plan_reports && self.runner_keeps_plans(host),
             open_agents: settings.teach_open_agents && self.runner_opens_agents(host),
+            routines: host == LOCAL_HOST,
             yumdrake,
             servers: self.runner_is_new_enough(host, super::servers::SERVERS_BROUGHT_IN),
             databases: self.runner_is_new_enough(host, super::servers::DATABASES_BROUGHT_IN),

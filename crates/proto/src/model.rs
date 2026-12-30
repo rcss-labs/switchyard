@@ -633,6 +633,9 @@ pub struct Session {
     /// Switching at a limit for this agent. Left out while the agent follows Settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_limit: Option<crate::switch::OnLimit>,
+    /// The routine that started it, and the run of that routine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<crate::routines::SessionRoutine>,
 }
 
 pub(crate) fn is_zero(n: &u32) -> bool {

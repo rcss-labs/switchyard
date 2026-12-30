@@ -115,6 +115,10 @@ pub fn present(tab: &Rc<ServersTab>, session: &str, list: &Servers, server: Opti
     let draft = server.map_or_else(Draft::new, Draft::of);
     let mut protocols = servers::offered_protocols(list);
     let mut draft = draft;
+    // An agent cannot work with a desktop: no saved connection is one.
+    if session == SAVED_OWNER {
+        protocols.retain(|p| p != PROTOCOL_RDP);
+    }
     if let (None, Some(first)) = (server, protocols.first()) {
         draft.set_protocol(first);
     }

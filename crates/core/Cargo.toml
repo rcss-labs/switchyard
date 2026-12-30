@@ -42,6 +42,7 @@ ring = "0.17"
 unicode-normalization = "0.1.26"
 
 [dev-dependencies]
+chrono-tz = "0.10"
 tokio = { workspace = true, features = ["test-util"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 tempfile.workspace = true

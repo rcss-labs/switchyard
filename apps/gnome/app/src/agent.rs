@@ -683,6 +683,14 @@ impl AgentView {
         self.detail_chips
             .append(&chip(agent_kind_label(kind_of(session)), "agent"));
         self.detail_chips.append(&chip(&session.host, ""));
+        if let Some(routine) = &session.routine {
+            let name = app_core::copies::visible(&routine.name);
+            let routine = chip(&format!("Routine: {name}"), "");
+            routine.set_widget_name("sy-agent-routine");
+            routine.set_tooltip_text(Some("Started by the routine of this name"));
+            routine.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            self.detail_chips.append(&routine);
+        }
         self.header.append(&self.detail_chips);
         let state_text = match session.state {
             SessionState::WaitingOnMe => app_core::questions::short_words(session),

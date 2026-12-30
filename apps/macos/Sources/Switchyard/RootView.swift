@@ -163,6 +163,7 @@ struct DetailView: View {
             case .branches: BranchesView()
             case .extensions: ExtensionsView()
             case .hosts: HostsView()
+            case .routines: RoutinesView()
             case .search: SearchView()
             case .settings: SettingsView()
             }
@@ -278,6 +279,11 @@ struct SidebarView: View {
             Label("Inbox", systemImage: "tray.full")
                 .badge(store.unseenCount)
                 .tag(Route.inbox)
+            if store.routines.supported {
+                Label("Routines", systemImage: "repeat")
+                    .badge(store.routines.proposalCount)
+                    .tag(Route.routines)
+            }
             if store.boards.shown { Label("Jira boards", systemImage: "rectangle.split.3x1").tag(Route.boards) }
             if store.search.supported {
                 Label("Search old work", systemImage: "clock.arrow.circlepath").tag(Route.search)
@@ -445,6 +451,10 @@ private struct AgentRow: View {
                 }
             }
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            if let routine = session.routine {
+                Label { Text(verbatim: CopyText.visible(routine.name)) } icon: { Image(systemName: "repeat") }
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1).accessibilityLabel("Routine \(CopyText.visible(routine.name))")
+            }
             // Only what the owner named: "production" must be seen from the list.
             let marked = store.accountParts(of: session).filter { $0.colour != nil }
             if !marked.isEmpty { HStack(spacing: 4) { ForEach(marked) { AccountChip(part: $0) } } }

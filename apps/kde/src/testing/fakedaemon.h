@@ -242,6 +242,16 @@ public:
     void serversChanged(const QString &session);
     void setServer(const QString &session, const QString &id, const QJsonObject &changes); // a null value removes a field
 
+    // routines.* (fakeroutines.cpp, docs/api.md "Routines"). `seedRoutines` adds the capabilities, the saved
+    // connections (the list of the owner "saved" above) and two routines. What the app sent is in the server's log.
+    void installRoutines();
+    void seedRoutines();
+    void routinesChanged();
+    QJsonArray routineList;
+    QMap<QString, QJsonArray> routineRuns; // by routine
+    std::optional<QPair<int, QString>> routineFailure;
+    QString routineProblem; // of routines.problem: routines.json could not be read
+
     // boards.* (fakeboards.cpp, docs/api.md "Jira boards"). `seedBoards` adds the capability and chooses two invented
     // boards. No Jira anywhere: a send only says what was asked, and the test moves it on with `setSend`.
     void installBoards();

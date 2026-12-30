@@ -7,6 +7,8 @@ import QtQuick.Layouts
 SyDialog {
     id: form
     objectName: "databaseForm"
+    /// Whose list it is: the agent's (`app.servers`) or the one of Settings (`app.connections`).
+    property var ctl: app.servers
     property var view: ({})
 
     property string serverId: ""
@@ -30,14 +32,14 @@ SyDialog {
     readonly property bool mongo: kind === "mongodb"
     readonly property bool aws: auth === "aws_sso"
     /// The saved password is still Core's after this save: not after another kind or way of signing in.
-    readonly property bool stored: app.servers.revision >= 0 && app.servers.keepsSecret(serverId, kind, auth)
+    readonly property bool stored: form.ctl.revision >= 0 && form.ctl.keepsSecret(serverId, kind, auth)
     readonly property bool showSaved: stored && !replacing
     readonly property bool caRefused: mode === "ca" && caError !== ""
     readonly property bool tries: view.usable === true
     readonly property string store: view.secretStore || "the key store"
     readonly property var kinds: (view.databaseProtocols || []).map((word) => ({ id: word, label: word === "mongodb" ? "MongoDB" : "Postgres" }))
     readonly property var ways: [{ id: "", label: "Directly" }].concat((view.sshServers || []).map((s) => ({ id: s.id, label: "through " + s.name })))
-    readonly property var certificates: app.servers.certificateWays(through, auth)
+    readonly property var certificates: form.ctl.certificateWays(through, auth)
     readonly property string howto: (view.databaseHowto || {})[kind] || ""
 
     preferredWidth: Look.size(560)
@@ -101,8 +103,8 @@ SyDialog {
         busy = true
         errors = ({})
         buttons.error = ""
-        pending = app.servers.newSave()
-        app.servers.saveDatabase(pending, { id: serverId, name: nameField.text, protocol: kind, address: address.text, port: port.text, database: database.text,
+        pending = form.ctl.newSave()
+        form.ctl.saveDatabase(pending, { id: serverId, name: nameField.text, protocol: kind, address: address.text, port: port.text, database: database.text,
                                             user: user.text, auth: auth, through: through, mode: mode, caName: caName, caText: caText,
                                             profile: profile.text, region: region.text, seconds: seconds.text, rows: rows.text, hide: hide.text },
                                  !aws && !showSaved ? secret.text : "", forgetting, tries)
@@ -125,7 +127,7 @@ SyDialog {
         revealLater.restart()
     }
     property Connections answers: Connections {
-        target: app.servers
+        target: form.ctl
         enabled: form.busy
         function onSaved(number) { if (number === form.pending) form.close() }
         function onRefused(number, field, message) {
@@ -247,7 +249,7 @@ SyDialog {
             error: form.errors.auth || ""
             Segments {
                 id: authChoice
-                options: app.servers.signInWays(form.kind)
+                options: form.ctl.signInWays(form.kind)
                 current: form.auth
                 prefix: "databaseAuth-"
                 onPicked: (id) => form.pickAuth(id)
@@ -432,7 +434,7 @@ SyDialog {
     }
     function takeCa(path) {
         if (!opened) return // the chooser was answered after the form was closed
-        const file = app.servers.readCa(path)
+        const file = form.ctl.readCa(path)
         errors = ({})
         caError = file.error || ""
         caName = file.name || ""

@@ -143,6 +143,7 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
         yumdrake_check_every: Duration::from_secs(3600),
         aws_round_every: None,
         calendar_round_every: None,
+        routine_look_every: Duration::from_secs(3600),
         google: Default::default(),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,

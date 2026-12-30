@@ -10,6 +10,7 @@ ColumnLayout {
     signal questionsRequested()
     signal boardsRequested()
     signal planRequested()
+    signal routinesRequested()
     function focusSearch() { search.forceActiveFocus() }
     readonly property bool onPage: app.selectedAgentId === "" && app.shells.selected === ""
     spacing: 2
@@ -86,5 +87,17 @@ ColumnLayout {
         loud: true
         on: nav.section === "plan" && nav.onPage
         onClicked: nav.planRequested()
+    }
+    NavRow {
+        objectName: "routinesRow"
+        visible: app.routines.supported
+        icon.name: "media-playlist-repeat"
+        text: "Routines"
+        /// What an agent proposed and waits for a yes or a no.
+        count: app.routines.proposals > 0 ? app.routines.proposals : ""
+        countName: "routineProposals"
+        loud: true
+        on: nav.section === "routines" && nav.onPage
+        onClicked: nav.routinesRequested()
     }
 }

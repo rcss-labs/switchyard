@@ -49,6 +49,7 @@ mod pulls;
 mod questions;
 mod ready;
 mod remove;
+mod routines;
 mod running;
 pub(crate) mod runs;
 mod search;
@@ -190,6 +191,7 @@ pub struct Engine {
     connectors: connectors::Connectors,
     project_colors: projects::ProjectColors,
     templates: templates::Templates,
+    routines: routines::State,
     /// The inbox items a change of which is being sent.
     acting: Mutex<std::collections::HashSet<String>>,
     /// One lock for each repository on each computer: its worktrees are made one at a time.
@@ -264,6 +266,7 @@ impl Engine {
         let project_colors = projects::ProjectColors::load(&cfg.data_dir);
         let templates = templates::Templates::load(&cfg.data_dir);
         let plan = plan::Planner::load(&cfg.data_dir);
+        let routines = routines::State::load(&cfg.data_dir);
         let collisions = collisions::Collisions::load(&cfg.data_dir);
         let limits = limits::LimitsWatch::load(&cfg.data_dir);
         let tunnels = tunnels::TunnelsState::load(&cfg.data_dir);
@@ -323,6 +326,7 @@ impl Engine {
             connectors,
             project_colors,
             templates,
+            routines,
             acting: Mutex::default(),
             worktree_locks: Mutex::default(),
             openings: Default::default(),
@@ -403,6 +407,7 @@ impl Engine {
         self.boards_recover();
         self.follow_bundles();
         self.settle_removals();
+        self.settle_routine_runs();
         self.timeline.trim(self.now());
         // Taken before the loop runs: a setting changed after this is told by the loop's first pass.
         let taught_told = self.local_taught_text();
@@ -425,6 +430,7 @@ impl Engine {
         tasks.push(tokio::spawn(limits::limits_loop(self.clone())));
         tasks.push(tokio::spawn(teach::weekly_loop(self.clone())));
         tasks.push(tokio::spawn(plan::plan_loop(self.clone())));
+        tasks.push(tokio::spawn(routines::routines_loop(self.clone())));
         // Calendar and held notifications
         tasks.push(tokio::spawn(hold::hold_loop(self.clone())));
         tasks.push(tokio::spawn(calendar::rounds::calendar_loop(self.clone())));
@@ -475,6 +481,7 @@ impl Engine {
         self.plan.touch();
         self.bus.publish(&Event::SessionChanged(shown.clone()));
         self.servers_session_changed(&shown);
+        self.routine_session_changed(&shown);
         if shown.state == SessionState::WaitingOnMe {
             if let Some(question) = &shown.question {
                 if self.questions.first_notice(&shown.id, &question.id) {
@@ -585,12 +592,14 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_YUMDRAKE,
             switchyard_proto::CAPABILITY_AWS_INBOX,
             switchyard_proto::CAPABILITY_SERVERS,
+            switchyard_proto::CAPABILITY_SAVED_SERVERS,
             switchyard_proto::CAPABILITY_AGENT_OPENCODE,
             switchyard_proto::CAPABILITY_CALENDAR,
             switchyard_proto::CAPABILITY_HOLD,
             switchyard_proto::CAPABILITY_DATABASES,
             switchyard_proto::CAPABILITY_TELEMETRY,
             switchyard_proto::CAPABILITY_LAUNCHER,
+            switchyard_proto::CAPABILITY_ROUTINES,
             switchyard_proto::CAPABILITY_JIRA_BOARDS,
         ]
         .map(str::to_string)
@@ -631,6 +640,11 @@ impl Api for Engine {
             Call::ServersSecret(p) => self.servers_secret(p).await,
             Call::ServersHostKey(p) => self.servers_host_key(p).await,
             Call::ServersResult(p) => self.servers_result(p).await,
+            Call::SavedServersList => to_value(&self.saved_servers_list()?),
+            Call::SavedServersSave(p) => to_value(&self.saved_servers_save(p).await?),
+            Call::SavedServersRemove(p) => to_value(&self.saved_servers_remove(&p.id).await?),
+            Call::SavedServersAccept(p) => to_value(&self.saved_servers_accept_key(p)?),
+            Call::SavedServersTry(p) => to_value(&self.saved_servers_try(&p.id).await?),
             Call::TelemetryStatus => self.telemetry_status().await,
             Call::TelemetryPreview => self.telemetry_preview().await,
             Call::TelemetryTest => self.telemetry_test().await,
@@ -745,6 +759,17 @@ impl Api for Engine {
             Call::InboxAct(p) => self.inbox_act(p).await,
             Call::InboxPeople(p) => self.inbox_people(p).await,
             Call::InboxDraftComment(p) => self.inbox_draft_comment(&p.id).await,
+            Call::RoutinesList => self.routines_list(),
+            Call::RoutinesSave(p) => self.routines_save(p).await,
+            Call::RoutinesDelete(p) => self.routines_delete(&p.id).await,
+            Call::RoutinesEnable(p) => self.routines_enable(p).await,
+            Call::RoutinesRunNow(p) => self.routines_run_now(&p.id).await,
+            Call::RoutinesRuns(p) => self.routines_runs(&p.id),
+            Call::RoutinesPropose(p) => self.routines_propose(scope, p).await,
+            Call::RoutinesApprove(p) => self.routines_approve(p).await,
+            Call::RoutinesReject(p) => self.routines_reject(p).await,
+            Call::RoutinesConnections => self.routines_connections(),
+            Call::RoutinesProblem => self.routines_problem(),
             Call::BoardsAvailable(p) => self.boards_available(p).await,
             Call::BoardsList => self.boards_list(),
             Call::BoardsRefresh(p) => self.boards_refresh(p.id).await,

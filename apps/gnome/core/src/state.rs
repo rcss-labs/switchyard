@@ -151,6 +151,7 @@ pub struct AppState {
     pub tunnels: Option<std::sync::Arc<crate::tunnels::Read>>,
     /// The servers of the agent whose panel is on screen.
     pub servers: crate::servers::Part,
+    pub routines: crate::routines::Part,
     /// The logs this app has open, and the search of each.
     pub logs: BTreeMap<String, std::sync::Arc<switchyard_proto::logs::LogFile>>,
     pub log_filters: BTreeMap<String, std::sync::Arc<switchyard_proto::logs::LogFilter>>,
@@ -300,6 +301,7 @@ impl Default for AppState {
             plan_error: None,
             tunnels: None,
             servers: Default::default(),
+            routines: Default::default(),
             logs: BTreeMap::new(),
             log_filters: BTreeMap::new(),
             logs_gone: Default::default(),
@@ -732,7 +734,8 @@ impl AppState {
             // The controller re-lists the inbox and the extensions.
             Event::InboxChanged { .. }
             | Event::ExtensionsChanged {}
-            | Event::TemplatesChanged {} => None,
+            | Event::TemplatesChanged {}
+            | Event::RoutinesChanged {} => None,
             // The controller hands it to `copies::Disk`.
             Event::CopiesChanged(_) => None,
             // The controller lists them again.
@@ -751,7 +754,7 @@ impl AppState {
             // The controller lists the tunnels again.
             Event::TunnelsChanged {} => None,
             // The controller lists the servers again.
-            Event::ServersChanged { .. } => None,
+            Event::ServersChanged { .. } | Event::SavedServersChanged {} => None,
             Event::LogChanged { file } => {
                 self.take_log(*file);
                 None

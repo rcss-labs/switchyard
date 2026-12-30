@@ -71,5 +71,6 @@ pub mod files_seen;
 pub mod insight;
 #[cfg(test)]
 mod insight_words_tests;
+pub mod routines;
 pub mod running;
 pub mod toolbox;

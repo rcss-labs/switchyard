@@ -6,6 +6,8 @@ Rectangle {
     id: card
     required property var row
     required property string key
+    /// Whose list it is: the agent's (`app.servers`) or the one of Settings (`app.connections`).
+    property var ctl: app.servers
     property bool finished: false
     property bool usable: false
     property bool hasRdpProgram: false
@@ -28,6 +30,8 @@ Rectangle {
     readonly property bool rdp: row.rdp === true
     readonly property bool certificate: row.offeredType === "Certificate"
     readonly property bool waiting: row.busy === true
+    /// Saved in Settings and lent to the agent: it is changed there.
+    readonly property bool lent: row.lent === true
 
     objectName: "server_" + key
     implicitHeight: column.implicitHeight + Look.m * 2
@@ -106,7 +110,7 @@ Rectangle {
         Line { objectName: "serverProblem-" + card.key; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; text: card.row.problem; color: card.row.keyChanged ? Look.toneInk("bad") : Look.ink; visible: !card.finished && text !== "" }
 
         ColumnLayout {
-            visible: !card.finished && card.row.offered !== ""
+            visible: !card.finished && !card.lent && card.row.offered !== ""
             Layout.fillWidth: true
             Layout.topMargin: Look.xs
             spacing: Look.s
@@ -128,6 +132,7 @@ Rectangle {
                 text: card.certificate ? "Compare it with the server's certificate, then accept it." : "Compare it with the key on the server, then accept it."
             }
         }
+        Line { objectName: "serverLent-" + card.key; visible: card.lent; quiet: true; small: true; text: "Saved in Settings, Connections. Change it there." }
         Line { objectName: "serverNote-" + card.key; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; color: Look.toneInk("bad"); text: card.row.note }
         Line {
             objectName: "serverNoRdp-" + card.key
@@ -157,7 +162,7 @@ Rectangle {
         // At the right, and on a second line where one is too narrow; Tab goes through them as they are read.
         Flow {
             id: actions
-            visible: !card.finished
+            visible: !card.finished && !card.lent
             Layout.alignment: Qt.AlignRight
             Layout.fillWidth: true
             Layout.maximumWidth: needed
@@ -184,7 +189,7 @@ Rectangle {
                     const fingerprint = seen || card.row.offered
                     seen = ""
                     if (card.row.keyChanged) card.changeAsked(fingerprint)
-                    else app.servers.acceptKey(card.key, fingerprint)
+                    else card.ctl.acceptKey(card.key, fingerprint)
                 }
             }
             ActionButton {
@@ -193,7 +198,7 @@ Rectangle {
                 enabled: card.usable && card.hasRdpProgram && !card.waiting && card.row.opening !== true
                 text: card.row.opening ? "Opening\u2026" : "Open"
                 Accessible.name: "Open the desktop of " + card.row.name
-                onClicked: app.servers.open(card.key)
+                onClicked: card.ctl.open(card.key)
             }
             ActionButton {
                 objectName: "serverTry-" + card.key
@@ -201,7 +206,7 @@ Rectangle {
                 enabled: card.usable && !card.waiting
                 text: "Try"
                 Accessible.name: "Try " + card.row.name
-                onClicked: app.servers.tryServer(card.key)
+                onClicked: card.ctl.tryServer(card.key)
             }
             ActionButton {
                 objectName: "serverEdit-" + card.key

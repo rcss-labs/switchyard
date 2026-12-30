@@ -16,7 +16,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// What is read of stdin; Core takes a plan of 1 MB, and this leaves room for its indents.
 const INPUT: usize = 2 * 1024 * 1024;
 /// How long `set` waits for the whole plan on stdin.
-const INPUT_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const INPUT_WAIT: Duration = Duration::from_secs(10);
+const HOW: &str = "send it as JSON on stdin, for example `yard plan set < plan.json`";
 
 #[derive(Subcommand)]
 pub enum PlanCommand {
@@ -52,22 +53,24 @@ fn state(given: &str) -> Result<PlanState, String> {
         .map_err(|_| "one of todo, running, waiting, done, failed, skipped".to_string())
 }
 
-fn usage(message: impl Into<String>) -> Failure {
+pub(crate) fn usage(message: impl Into<String>) -> Failure {
     Failure {
         message: message.into(),
         code: EXIT_USAGE,
     }
 }
 
-/// The plan on `input`, read in a thread of its own: one that never ends is not waited for.
-fn given(
+/// The JSON on `input`, read in a thread of its own: one that never ends is not waited for.
+/// `what` is what it is, and `how` how to send it.
+pub(crate) fn given(
     input: impl Read + Send + 'static,
     terminal: bool,
     wait: Duration,
+    what: &str,
+    how: &str,
 ) -> Result<Value, Failure> {
-    const HOW: &str = "send it as JSON on stdin, for example `yard plan set < plan.json`";
     if terminal {
-        return Err(usage(format!("no plan given: {HOW}")));
+        return Err(usage(format!("no {what} given: {how}")));
     }
     let (read, wait_for) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -80,14 +83,14 @@ fn given(
         .map_err(|_| {
             let seconds = wait.as_secs();
             usage(format!(
-                "plan not taken: stdin did not end within {seconds} seconds; {HOW}"
+                "{what} not taken: stdin did not end within {seconds} seconds; {how}"
             ))
         })?
-        .map_err(|e| Failure::new(format!("the plan is not read: {e}")))?;
+        .map_err(|e| Failure::new(format!("the {what} is not read: {e}")))?;
     if input.len() > INPUT {
-        return Err(usage("plan not taken: at most 2 MB on stdin"));
+        return Err(usage(format!("{what} not taken: at most 2 MB on stdin")));
     }
-    serde_json::from_slice(&input).map_err(|e| usage(format!("plan not taken: not JSON: {e}")))
+    serde_json::from_slice(&input).map_err(|e| usage(format!("{what} not taken: not JSON: {e}")))
 }
 
 /// The answer of Core; None: it does not keep plans, which was said.
@@ -128,7 +131,7 @@ pub fn run(
             let session = session(flag)?;
             let stdin = std::io::stdin();
             let terminal = stdin.is_terminal();
-            let plan = given(stdin, terminal, INPUT_WAIT)?;
+            let plan = given(stdin, terminal, INPUT_WAIT, "plan", HOW)?;
             let params = json!({"session_id": session, "plan": plan});
             if let Some(answer) = ask(socket, method::PLAN_REPORT, params, out)? {
                 let steps = answer["steps"].as_u64().unwrap_or_default();
@@ -188,12 +191,12 @@ mod tests {
     #[test]
     fn a_plan_that_does_not_come_is_not_waited_for() {
         let (held, open) = std::sync::mpsc::channel();
-        let failed = given(Open(open), false, Duration::from_millis(10)).unwrap_err();
+        let failed = given(Open(open), false, Duration::from_millis(10), "plan", HOW).unwrap_err();
         assert_eq!(failed.code, EXIT_USAGE);
         assert!(failed.message.contains("did not end"), "{}", failed.message);
         drop(held);
 
-        let failed = given(std::io::empty(), true, INPUT_WAIT).unwrap_err();
+        let failed = given(std::io::empty(), true, INPUT_WAIT, "plan", HOW).unwrap_err();
         assert_eq!(failed.code, EXIT_USAGE);
         assert!(failed.message.contains("on stdin"), "{}", failed.message);
     }

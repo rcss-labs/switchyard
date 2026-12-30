@@ -38,6 +38,8 @@ and then, through Core and \`yard query\` (Switchyard's Core, yard and Runner ar
   - what is no reading statement, the limits of rows, time and size, hidden columns, the output
   - the four ways of a certificate: in every failing case no login reaches the database
   - through an sshd; the password nowhere but in the key store; the stand-in \`aws\`; a host
+  - a routine with a saved database and a saved server starts by itself, runs a query and a
+    command with nobody present, and a third connection is refused by name
 
   --databases-only  only the databases alone: nothing of Switchyard is built or started
 
@@ -2043,6 +2045,62 @@ scenario_host() {
   session="$far" remove_server far
 }
 
+# ---- a routine with saved connections --------------------------------------------
+
+saved_id() { rpc saved_servers.list </dev/null | jq -re --arg n "$1" '.servers[] | select(.name == $n) | .id'; }
+
+# Tries a saved connection, which needs no agent; a key that it offers is accepted as in Settings.
+try_saved() { # name
+  local id offered
+  id="$(saved_id "$1")"
+  offered="$(jq -n --arg i "$id" '{id:$i}' | rpc saved_servers.try |
+    jq -r --arg i "$id" '.servers[] | select(.id == $i) | .host_key.offered.fingerprint // empty')"
+  [[ -n $offered ]] || return 0
+  jq -n --arg i "$id" --arg f "$offered" '{id:$i,fingerprint:$f}' | rpc saved_servers.accept_key >/dev/null
+  jq -n --arg i "$id" '{id:$i}' | rpc saved_servers.try >/dev/null
+}
+
+# A routine due in two minutes, while only a stand-in for the app is open. Sets session to its
+# agent's once that runs.
+routine_runs() { # ids of its connections
+  local routine at run="" deadline=$((SECONDS + 300))
+  in_core sh -c 'cat >/tmp/sy-app.py' <"$root/scripts/servers-real/app.py"
+  docker exec -d "$run_id-core" python3 -I /tmp/sy-app.py
+  at="$(in_core date -d '+2 minutes' +%Y-%m-%dT%H:%M)"
+  routine="$(printf '%s\n' "$@" | jq -R . | jq -s --arg at "$at" '{routine:{name:"real", prompt:"Look.",
+    schedule:{kind:"once", at:$at}, workspace:{kind:"own"}, connections:.}}' | rpc routines.save | jq -re .id)"
+  while ((SECONDS < deadline)); do
+    run="$(jq -n --arg i "$routine" '{id:$i}' | rpc routines.runs | jq -c '.[0] // empty')"
+    [[ $(jq -r .state <<<"${run:-null}") != running ]] || break
+    sleep 2
+  done
+  [[ $(jq -r .state <<<"${run:-null}") == running ]] || abort "the routine did not run: ${run:-no run}"
+  session="$(jq -re .session_id <<<"$run")"
+}
+
+# After everything else: the passwords of saved connections stay in the key store.
+scenario_routine() {
+  local had=$failures name
+  for name in books other; do
+    jq -n --arg n "$name" --arg p "$secret_reader" --rawfile ca "$work/certs/ca-rsa.crt" \
+      '{server:{name:$n, protocol:"postgres", address:"postgres", user:"reader", auth:"password",
+        database:"shop", tls:{mode:"ca", ca:$ca}, ca_name:"ca-rsa.crt"}, secret:$p}' |
+      rpc saved_servers.save >/dev/null
+  done
+  jq -n '{server:{name:"gate", protocol:"ssh", address:"server", user:"key", auth:"key_file", key_file:"/run/sy/keys/id_key"}}' |
+    rpc saved_servers.save >/dev/null
+  for name in books other gate; do try_saved "$name"; done
+  routine_runs "$(saved_id gate)" "$(saved_id books)"
+  yard_does connect gate -- 'echo ok'
+  [[ $code -eq 0 && $out == ok ]] || fail "a routine's agent, yard connect gate: exit $code: $err"
+  query books "SELECT count(*) FROM orders WHERE state = 'stuck'"
+  [[ $code -eq 0 && $out == *1000* ]] || fail "a routine's agent, yard query books: exit $code: $out $err"
+  query other "SELECT 1"
+  [[ $code -ne 0 && -z $out && $err == *"no server named other"* ]] ||
+    fail "a connection that the routine does not have: exit $code: $err"
+  ((failures > had)) || pass "a routine's agent runs a command and a query with nobody present, and a third connection is refused by name"
+}
+
 part_two() {
   start_computers
   make_part_two_data
@@ -2080,6 +2138,7 @@ part_two() {
   scenario_review_and_back
   search_for_secrets
   scenario_finished_agent
+  scenario_routine
 }
 
 main() {

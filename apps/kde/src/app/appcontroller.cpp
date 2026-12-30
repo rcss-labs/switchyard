@@ -116,9 +116,20 @@ AppController::AppController(QObject *parent)
       m_account([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
       m_bundles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }, [this](const QString &id) { return sy::hasDialog(session(id)); }),
       m_servers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
+      m_connections([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }, nullptr, true),
+      m_routines([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                 {&m_connections,
+                  [](const QString &wire) { const auto kind = sy::agent_kinds::all(); for (const auto &k : kind) if (k.wire == wire) return k.name; return wire; },
+                  [this](const QString &id) { return m_agents.find(id).has_value(); },
+                  [this] { return m_settings.scratchRoot; },
+                  [this] { return toWire(m_settings.defaultAgent); }}),
       m_telemetry([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); })
 {
     connect(&m_telemetry, &TelemetryController::stored, this, &AppController::applySettings);
+    // A run links to its agent only while the agent is there.
+    connect(&m_agents, &QAbstractItemModel::modelReset, &m_routines, &sy::RoutinesController::rebuild);
+    connect(&m_agents, &QAbstractItemModel::rowsInserted, &m_routines, &sy::RoutinesController::rebuild);
+    connect(&m_agents, &QAbstractItemModel::rowsRemoved, &m_routines, &sy::RoutinesController::rebuild);
     // What was typed for a sign that is over stays; only the note that something was sent goes with it.
     connect(&m_circles, &CirclesController::ended, this, [this](const QString &id) {
         const QString key = "circles:" + id;
@@ -274,6 +285,10 @@ AppController::AppController(QObject *parent)
         m_bundles.setSupported(m_client.hasCapability(QStringLiteral("bundles")));
         m_servers.setDatabases(m_client.hasCapability(QStringLiteral("databases")));
         m_servers.setSupported(m_client.hasCapability(QStringLiteral("servers")));
+        m_connections.setDatabases(m_client.hasCapability(QStringLiteral("databases")));
+        m_connections.setSupported(m_client.hasCapability(QStringLiteral("saved_servers")));
+        m_routines.setSupported(m_client.hasCapability(QStringLiteral("routines")));
+        if (!m_routines.supported() && m_section == QLatin1String("routines")) setSection(QStringLiteral("inbox"));
         m_hold.setSupported(m_client.hasCapability(QStringLiteral("hold")));
         m_calendar.setSupported(m_client.hasCapability(QStringLiteral("calendar")));
         m_telemetry.setSupported(m_client.hasCapability(QStringLiteral("telemetry")));
@@ -504,6 +519,17 @@ void AppController::showWaiting()
     const auto show = [this] {
         leaveForPage();
         setSection(QStringLiteral("questions"));
+    };
+    if (m_toolFiles.dirty()) requestLeave(show);
+    else show();
+}
+
+void AppController::showRoutine(const QString &name)
+{
+    const auto show = [this, name] {
+        leaveForPage();
+        setSection(QStringLiteral("routines"));
+        m_routines.focus(name);
     };
     if (m_toolFiles.dirty()) requestLeave(show);
     else show();
@@ -754,6 +780,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
         for (const QString &path : std::as_const(projects))
             add("Do", "teach", path, QStringLiteral("What agents should know: %1").arg(path.section('/', -1))).note = path;
     }
+    if (m_routines.supported()) action("routines", "Routines");
     if (m_copies.supported()) action("disk", "Free disk space");
     if (m_branches.supported()) action("branches", "Branches of all agents");
     action("refresh", "Refresh Inbox");
@@ -836,6 +863,12 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::ServersChanged:
         m_servers.serversChanged(event.data.value("session_id").toString());
+        break;
+    case Event::Type::SavedServersChanged:
+        m_connections.reload();
+        break;
+    case Event::Type::RoutinesChanged:
+        m_routines.reload();
         break;
     case Event::Type::TunnelsChanged:
         m_tunnels.tunnelsChanged();
@@ -1144,6 +1177,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     // Work or an open dialog: a switch then asks when (docs/api.md "Switching the engine").
     m["atWork"] = s.state == SessionState::Running || s.question || s.waitingReason == WaitingReason::Terminal;
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;
+    m["routine"] = s.routine ? sy::shownText(s.routine->name) : QString();
     m["path"] = s.path;
     m["otherAgentsNote"] = sy::otherAgentsLine(s.otherAgents);
     m["openedByNote"] = sy::openedByLine(s);

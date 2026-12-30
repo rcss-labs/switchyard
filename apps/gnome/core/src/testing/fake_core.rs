@@ -247,6 +247,8 @@ pub struct FakeData {
     pub tickets: super::FakeTickets,
     /// `servers.*`; `None` is an older Core.
     pub servers: Option<super::FakeServers>,
+    /// `routines.*` and `saved_servers.*`. `None`: a Core without them.
+    pub routines: Option<super::FakeRoutines>,
     /// Switching the engine (`sessions.switch_*`, `sessions.conversation`, `sessions.on_limit`);
     /// `None` is an older Core.
     pub switch: Option<super::FakeSwitch>,
@@ -318,6 +320,7 @@ impl Default for FakeData {
             wanted_on_register: vec![],
             tickets: Default::default(),
             servers: None,
+            routines: None,
             switch: None,
             telemetry: None,
             later: Default::default(),
@@ -1153,6 +1156,7 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
     let mut outcome = super::fake_plan::answer(data, method_name, params)
         .or_else(|| super::fake_tools::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_boards::answer(data, method_name, params, &mut events))
+        .or_else(|| super::fake_routines::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_servers::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_switch::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_calendar::answer(data, method_name, params, &mut events))
@@ -1216,6 +1220,14 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             if data.servers.is_some() {
                 can.push(CAPABILITY_SERVERS);
+            }
+            if let Some(routines) = &data.routines {
+                if routines.offers_saved {
+                    can.push(switchyard_proto::CAPABILITY_SAVED_SERVERS);
+                }
+                if routines.offers_routines {
+                    can.push(switchyard_proto::CAPABILITY_ROUTINES);
+                }
             }
             if data.switch.is_some() {
                 can.push(CAPABILITY_ENGINE_SWITCH);
@@ -1439,6 +1451,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 on_limit: None,
                 circles: None,
                 circles_quiet: false,
+                routine: None,
                 collisions: 0,
                 limit_stop: None,
                 id: id.clone(),

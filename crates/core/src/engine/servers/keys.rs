@@ -2,15 +2,16 @@
 //! what `yard` verified itself.
 
 use super::super::*;
-use super::book::{settle, FullKey, Stored};
+use super::book::{host_key_problem, settle, FullKey, Stored};
 use super::life::finished;
+use super::owner::Owner;
 use super::secret::changed_since;
 use crate::call::{ServersAcceptParams, ServersHostKeyParams};
 use base64::Engine as _;
 use switchyard_proto::{
     is_database, KeyPrint, Server, Servers, HOST_KEY_ACCEPTED, HOST_KEY_CHANGED, HOST_KEY_OFFERED,
-    KEY_TYPE_X509, KEY_TYPE_X509_CA, TLS_CA, TLS_NONE, TLS_PINNED, TLS_PUBLIC, TRUST_AUTHORITY,
-    TRUST_NONE,
+    KEY_TYPE_X509, KEY_TYPE_X509_CA, PROBLEM_HOST_KEY_CHANGED, PROBLEM_HOST_KEY_NEW, TLS_CA,
+    TLS_NONE, TLS_PINNED, TLS_PUBLIC, TRUST_AUTHORITY, TRUST_NONE,
 };
 
 /// The key type under which the attempt of a database without TLS counts as having shown a key.
@@ -54,6 +55,25 @@ pub(super) fn counts(stored: &Stored, shown: &FullKey) -> bool {
     }
 }
 
+/// Why nobody but the owner can go on with this server: a key to accept, or a login that is held
+/// back. Told without connecting to it.
+pub(super) fn waits_for_the_owner(stored: &Stored) -> Option<String> {
+    let server = &stored.server;
+    let shown = |kind| Some(host_key_problem(kind, server).text);
+    match server.host_key.state.as_str() {
+        HOST_KEY_OFFERED => shown(PROBLEM_HOST_KEY_NEW),
+        HOST_KEY_CHANGED => shown(PROBLEM_HOST_KEY_CHANGED),
+        // `yard` verifies these itself, so there is nothing to accept before the first login.
+        state
+            if state != HOST_KEY_ACCEPTED
+                && !matches!(verifier(server), Verifier::Authority | Verifier::Nobody) =>
+        {
+            Some("Try it in Settings first, and accept its key.".into())
+        }
+        _ => stored.refused.as_ref().map(|refused| refused.text.clone()),
+    }
+}
+
 /// Whether the stored accepted key can differ from the one a connection that counts showed.
 pub(super) fn accepted_may_change(server: &Server) -> bool {
     verifier(server) == Verifier::Authority
@@ -67,13 +87,24 @@ impl Engine {
         if finished(self.session(&p.session_id)?.state) {
             return Err(conflict("This agent is finished."));
         }
+        self.not_lent(&p.session_id, &p.id)?;
+        self.accept_key_of(&Owner::session(&p.session_id), &p.id, &p.fingerprint)?;
+        self.servers_list(&p.session_id).await
+    }
+
+    pub(super) fn accept_key_of(
+        &self,
+        owner: &Owner,
+        id: &str,
+        fingerprint: &str,
+    ) -> Result<(), RpcError> {
         let mut another = false;
         let mut accepted = false;
-        self.change_server(&p.session_id, &p.id, |stored| {
+        self.change_own_server(owner, id, |stored| {
             let is = |print: &Option<KeyPrint>| {
                 print
                     .as_ref()
-                    .is_some_and(|print| print.fingerprint == p.fingerprint)
+                    .is_some_and(|print| print.fingerprint == fingerprint)
             };
             let key = &stored.server.host_key;
             if is(&key.offered) {
@@ -89,14 +120,14 @@ impl Engine {
             return Err(conflict("The server shows another key now."));
         }
         if accepted {
-            self.server_owner_acted(&p.session_id, &p.id);
+            self.server_owner_acted(owner, id);
         }
-        self.servers_list(&p.session_id).await
+        Ok(())
     }
 
     /// `{lines}`.
     pub(crate) async fn servers_host_key(&self, p: ServersHostKeyParams) -> ApiResult {
-        let session = self.session(&p.session_id)?;
+        let caller = self.servers_caller(&p.session_id)?;
         let half_a_key = p.key_type.is_some() || p.key.is_some();
         let offered = match (p.key_type, p.key) {
             (Some(key_type), Some(key)) => {
@@ -116,7 +147,7 @@ impl Engine {
         let mut shown = offered.as_ref().map(|(key, _)| key.clone());
         let mut stale = false;
         let mut refused = false;
-        let stored = self.change_server(&p.session_id, &p.id, |stored| {
+        let row = self.change_server(&p.session_id, &p.id, |stored| {
             stale = stored.server.revision != p.revision;
             if stale {
                 return false;
@@ -152,17 +183,13 @@ impl Engine {
                 "This server's certificate is not accepted this way.",
             ));
         }
+        let (owner, stored) = (row.owner, row.stored);
         if let Some(key) = shown {
             let is_accepted = stored.accepted.as_ref() == Some(&key);
-            self.server_key_seen(
-                &p.session_id,
-                &p.id,
-                &p.attempt,
-                (&key, p.revision),
-                is_accepted,
-            );
+            let which = (owner, p.id.clone());
+            self.server_key_seen(&which, &p.attempt, (&key, p.revision), is_accepted);
             if !is_accepted {
-                self.server_tell_owner(&session, &stored.server);
+                self.server_tell_owner(&caller, &which.0, &stored.server);
             }
         }
         let line = |key_type: &str, key: &str| format!("{} {key_type} {key}", p.asked);

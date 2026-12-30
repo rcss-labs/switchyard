@@ -27,6 +27,7 @@
 #include "models/boards.h"
 #include "models/timeline.h"
 #include "models/tunnels.h"
+#include "models/routines.h"
 #include "models/servers.h"
 #include "models/telemetry.h"
 #include "models/tell.h"
@@ -446,6 +447,9 @@ public:
     Q_PROPERTY(sy::AccountController *account READ account CONSTANT)
     Q_PROPERTY(sy::BundlesController *bundles READ bundles CONSTANT)
     Q_PROPERTY(sy::ServersController *servers READ servers CONSTANT)
+    /// Settings, Connections, and the page Routines.
+    Q_PROPERTY(sy::ServersController *connections READ connections CONSTANT)
+    Q_PROPERTY(sy::RoutinesController *routines READ routines CONSTANT)
     Q_PROPERTY(sy::TelemetryController *telemetry READ telemetry CONSTANT)
     sy::BranchesController *branches() { return &m_branches; }
     sy::RunningController *running() { return &m_running; }
@@ -454,6 +458,10 @@ public:
     sy::AccountController *account() { return &m_account; }
     sy::BundlesController *bundles() { return &m_bundles; }
     sy::ServersController *servers() { return &m_servers; }
+    sy::ServersController *connections() { return &m_connections; }
+    sy::RoutinesController *routines() { return &m_routines; }
+    /// The page Routines at the routine of this name: where the notice of a proposal leads.
+    void showRoutine(const QString &name);
     sy::TelemetryController *telemetry() { return &m_telemetry; }
     Q_PROPERTY(sy::TeachController *teach READ teach CONSTANT)
     sy::TeachController *teach() { return &m_teach; }
@@ -576,6 +584,8 @@ private:
     sy::AccountController m_account;
     sy::BundlesController m_bundles;
     sy::ServersController m_servers;
+    sy::ServersController m_connections;
+    sy::RoutinesController m_routines;
     sy::TelemetryController m_telemetry;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
     QSet<QString> m_unsavedSettings;

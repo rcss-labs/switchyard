@@ -13,7 +13,9 @@ use switchyard_proto::{
     AdoptRun, AnswerQuestion, CirclesQuiet, ClaimRun, CollisionQuiet, HookAnswer, RegisterTerminal,
     RunExited, RunStarted, StatusLineReport, StopAll, TellSession,
 };
-use switchyard_proto::{FieldProblem, ServerInput, AUTH_KEY_FILE, AUTH_PASSWORD, MAX_SECRET};
+use switchyard_proto::{
+    FieldProblem, ServerInput, AUTH_KEY_FILE, AUTH_PASSWORD, MAX_SECRET, PROTOCOL_RDP,
+};
 use switchyard_proto::{InboxAct, InboxPeople, SaveTemplate};
 use switchyard_proto::{PullsGet, PullsLog, PullsMerge, PullsReady, PullsSend, PullsSetUrl};
 use switchyard_proto::{SearchContinue, SearchConversation, SearchQuery};
@@ -217,6 +219,20 @@ pub struct ServersAcceptParams {
     pub id: String,
     pub fingerprint: String,
 }
+/// `saved_servers.save`. `Secret` never prints the value.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SavedServersSaveParams {
+    pub server: ServerInput,
+    #[serde(default, deserialize_with = "secret_text")]
+    pub secret: Option<Secret>,
+    #[serde(default)]
+    pub forget_secret: bool,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct SavedServersAcceptParams {
+    pub id: String,
+    pub fingerprint: String,
+}
 /// `Debug` leaves the question out: it is never logged.
 #[derive(Clone, Deserialize)]
 pub struct ServersSecretParams {
@@ -270,18 +286,18 @@ pub struct ServersResultParams {
     pub access: Option<switchyard_proto::AccessReport>,
 }
 
-fn servers_save_problem(p: &ServersSaveParams) -> Option<FieldProblem> {
-    if let Err(problem) = p.server.validate() {
+fn servers_save_problem(server: &ServerInput, secret: Option<&Secret>) -> Option<FieldProblem> {
+    if let Err(problem) = server.validate() {
         return Some(problem);
     }
-    let secret = p.secret.as_ref()?.expose();
+    let secret = secret?.expose();
     let refused = |message: String| {
         Some(FieldProblem {
             field: "secret",
             message,
         })
     };
-    if !matches!(p.server.auth.as_str(), AUTH_PASSWORD | AUTH_KEY_FILE) {
+    if !matches!(server.auth.as_str(), AUTH_PASSWORD | AUTH_KEY_FILE) {
         return refused("Only a password or a key file takes a secret.".into());
     }
     let fits = secret.len() <= MAX_SECRET && !secret.contains(['\n', '\r', '\0']);
@@ -290,7 +306,38 @@ fn servers_save_problem(p: &ServersSaveParams) -> Option<FieldProblem> {
         .and_then(refused)
 }
 
+fn saved_servers_save_problem(p: &SavedServersSaveParams) -> Option<FieldProblem> {
+    if p.server.protocol == PROTOCOL_RDP {
+        return Some(FieldProblem {
+            field: "protocol",
+            message: "Only an SSH server or a database can be saved here: an agent cannot work \
+                      with RDP."
+                .into(),
+        });
+    }
+    servers_save_problem(&p.server, p.secret.as_ref())
+}
+
 /// 32 lower-case hex digits.
+/// The sizes of a routine, saved or proposed.
+fn routine_ok(r: &switchyard_proto::RoutineInput) -> Result<(), &'static str> {
+    let id_ok = |id: &String| !id.is_empty() && id.len() <= 256;
+    if !(1..=100).contains(&r.name.trim().chars().count()) {
+        Err("name must be 1 to 100 characters")
+    } else if r.name.chars().any(char::is_control) {
+        // It is the title of a notification.
+        Err("name must be one line of plain text")
+    } else if r.prompt.trim().is_empty() || r.prompt.len() > 32 * 1024 {
+        Err("the prompt must be 1 character to 32 KiB")
+    } else if r.id.as_deref().is_some_and(|id| id.len() > 256) {
+        Err("id must be at most 256 characters")
+    } else if r.connections.len() > 100 || !r.connections.iter().all(id_ok) {
+        Err("at most 100 connections")
+    } else {
+        Ok(())
+    }
+}
+
 fn attempt_ok(attempt: &str) -> bool {
     attempt.len() == 32
         && attempt
@@ -450,7 +497,11 @@ calls! {
         BranchesList = "branches.list",
         RunningList = "running.list",
         InboxRefresh = "inbox.refresh",
+        SavedServersList = "saved_servers.list",
         AwsProfiles = "aws.profiles",
+        RoutinesList = "routines.list",
+        RoutinesConnections = "routines.connections",
+        RoutinesProblem = "routines.problem",
         BoardsList = "boards.list",
         TemplatesList = "templates.list",
         SettingsGet = "settings.get",
@@ -566,6 +617,14 @@ calls! {
         LogsClose(switchyard_proto::LogRef) = "logs.close",
         InboxPeople(InboxPeople) = "inbox.people",
         InboxDraftComment(IdParams) = "inbox.draft_comment",
+        RoutinesSave(switchyard_proto::SaveRoutine) = "routines.save",
+        RoutinesDelete(IdParams) = "routines.delete",
+        RoutinesEnable(switchyard_proto::EnableRoutine) = "routines.enable",
+        RoutinesRunNow(IdParams) = "routines.run_now",
+        RoutinesRuns(IdParams) = "routines.runs",
+        RoutinesPropose(switchyard_proto::ProposeRoutine) = "routines.propose",
+        RoutinesApprove(switchyard_proto::ProposalAnswer) = "routines.approve",
+        RoutinesReject(switchyard_proto::ProposalAnswer) = "routines.reject",
         BoardsAvailable(switchyard_proto::AvailableBoards) = "boards.available",
         BoardsRefresh(switchyard_proto::BoardId) = "boards.refresh",
         BoardsStatuses(switchyard_proto::BoardId) = "boards.statuses",
@@ -640,6 +699,11 @@ calls! {
         ServersSecret(ServersSecretParams) = "servers.secret",
         ServersHostKey(ServersHostKeyParams) = "servers.host_key",
         ServersResult(ServersResultParams) = "servers.result",
+
+        SavedServersSave(SavedServersSaveParams) = "saved_servers.save",
+        SavedServersRemove(IdParams) = "saved_servers.remove",
+        SavedServersAccept(SavedServersAcceptParams) = "saved_servers.accept_key",
+        SavedServersTry(IdParams) = "saved_servers.try",
 
         // Calendar and held notifications
         CalendarSetClient(switchyard_proto::SetClientParams) = "calendar.set_client",
@@ -718,6 +782,13 @@ impl Call {
     pub fn validate(&self) -> Result<(), RpcError> {
         let bad = |m: &str| Err(err(error_code::INVALID_PARAMS, m.to_string()));
         let id_ok = |s: &str| !s.is_empty() && s.len() <= 256;
+        let of_field = |problem: Option<FieldProblem>| match problem {
+            Some(problem) => Err(RpcError {
+                data: Some(serde_json::json!({ "field": problem.field })),
+                ..err(error_code::INVALID_PARAMS, problem.message)
+            }),
+            None => Ok(()),
+        };
         if let Some(session_id) = self.session_id() {
             if self.method().starts_with("servers.") && !id_ok(session_id) {
                 return bad("session_id must be 1 to 256 characters");
@@ -739,14 +810,18 @@ impl Call {
             Call::ServersSave(p) if p.server.id.as_deref().is_some_and(|id| !id_ok(id)) => {
                 bad("id must be 1 to 256 characters")
             }
-            Call::ServersSave(p) => match servers_save_problem(p) {
-                Some(problem) => Err(RpcError {
-                    data: Some(serde_json::json!({ "field": problem.field })),
-                    ..err(error_code::INVALID_PARAMS, problem.message)
-                }),
-                None => Ok(()),
-            },
+            Call::ServersSave(p) => of_field(servers_save_problem(&p.server, p.secret.as_ref())),
             Call::ServersAccept(p) if !id_ok(&p.id) || !id_ok(&p.fingerprint) => {
+                bad("id and fingerprint must be 1 to 256 characters")
+            }
+            Call::SavedServersRemove(p) | Call::SavedServersTry(p) if !id_ok(&p.id) => {
+                bad("id must be 1 to 256 characters")
+            }
+            Call::SavedServersSave(p) if p.server.id.as_deref().is_some_and(|id| !id_ok(id)) => {
+                bad("id must be 1 to 256 characters")
+            }
+            Call::SavedServersSave(p) => of_field(saved_servers_save_problem(p)),
+            Call::SavedServersAccept(p) if !id_ok(&p.id) || !id_ok(&p.fingerprint) => {
                 bad("id and fingerprint must be 1 to 256 characters")
             }
             Call::ServersSecret(p) if !attempt_ok(&p.attempt) => {
@@ -802,6 +877,9 @@ impl Call {
             | Call::CollisionsDiff(p)
             | Call::InboxOpen(p)
             | Call::InboxDraftComment(p)
+            | Call::RoutinesDelete(p)
+            | Call::RoutinesRunNow(p)
+            | Call::RoutinesRuns(p)
             | Call::TemplatesDelete(p)
             | Call::TemplatesFromSession(p)
             | Call::InboxMarkSeen(p)
@@ -824,6 +902,15 @@ impl Call {
             }
             Call::InboxPeople(p) if !id_ok(&p.id) || p.query.len() > 256 => {
                 bad("id must be 1 to 256 characters and the query at most 256")
+            }
+            Call::RoutinesEnable(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
+            Call::RoutinesSave(p) => routine_ok(&p.routine).or_else(&bad),
+            Call::RoutinesPropose(p) if p.id.as_deref().is_some_and(|id| id.len() > 256) => {
+                bad("id must be at most 256 characters")
+            }
+            Call::RoutinesPropose(p) => routine_ok(&p.routine).or_else(&bad),
+            Call::RoutinesApprove(p) | Call::RoutinesReject(p) if !id_ok(&p.id) => {
+                bad("id must be 1 to 256 characters")
             }
             Call::TemplatesSave(p) => {
                 let t = &p.template;
@@ -1208,6 +1295,33 @@ mod tests {
             ),
             ("inbox.people", json!({"id": "x", "query": "q"})),
             ("inbox.draft_comment", id.clone()),
+            ("routines.list", Value::Null),
+            (
+                "routines.save",
+                json!({"routine": {"name": "n", "prompt": "p",
+                    "schedule": {"kind": "once", "at": "2027-01-04T09:00"},
+                    "workspace": {"kind": "own"}}}),
+            ),
+            ("routines.delete", id.clone()),
+            ("routines.enable", json!({"id": "x", "on": true})),
+            ("routines.run_now", id.clone()),
+            ("routines.runs", id.clone()),
+            (
+                "routines.propose",
+                json!({"routine": {"name": "n", "prompt": "p",
+                    "schedule": {"kind": "once", "at": "2027-01-04T09:00"},
+                    "workspace": {"kind": "own"}}}),
+            ),
+            (
+                "routines.approve",
+                json!({"id": "x", "at": "2027-01-04T09:00:00Z"}),
+            ),
+            (
+                "routines.reject",
+                json!({"id": "x", "at": "2027-01-04T09:00:00Z"}),
+            ),
+            ("routines.connections", Value::Null),
+            ("routines.problem", Value::Null),
             ("templates.list", Value::Null),
             (
                 "templates.save",
@@ -1243,6 +1357,17 @@ mod tests {
             ("search.status", Value::Null),
             ("search.rebuild", Value::Null),
             ("launcher.query", json!({"words": "w"})),
+            ("saved_servers.list", Value::Null),
+            (
+                "saved_servers.save",
+                json!({"server": {"name": "db1", "protocol": "ssh", "address": "h", "auth": "own"}}),
+            ),
+            ("saved_servers.remove", id.clone()),
+            (
+                "saved_servers.accept_key",
+                json!({"id": "x", "fingerprint": "SHA256:x"}),
+            ),
+            ("saved_servers.try", id.clone()),
         ];
         let server = json!({"name": "db1", "protocol": "ssh", "address": "h", "auth": "own"});
         let mut cases = cases;
@@ -1372,6 +1497,11 @@ mod tests {
             SERVERS_SECRET,
             SERVERS_HOST_KEY,
             SERVERS_RESULT,
+            SAVED_SERVERS_LIST,
+            SAVED_SERVERS_SAVE,
+            SAVED_SERVERS_REMOVE,
+            SAVED_SERVERS_ACCEPT_KEY,
+            SAVED_SERVERS_TRY,
             TELEMETRY_STATUS,
             TELEMETRY_PREVIEW,
             TELEMETRY_TEST,
@@ -1470,6 +1600,9 @@ mod tests {
         let server = json!({"name": "db1", "protocol": "ssh", "address": "h", "auth": "password"});
         let params = json!({"session_id": "s", "server": server, "secret": "hunter2-value"});
         let call = Call::parse("servers.save", &params).unwrap();
+        call.validate().unwrap();
+        assert!(!format!("{call:?}").contains("hunter2-value"));
+        let call = Call::parse("saved_servers.save", &params).unwrap();
         call.validate().unwrap();
         assert!(!format!("{call:?}").contains("hunter2-value"));
         let params = json!({"session_id": "s", "server": server, "secret": 918273645});

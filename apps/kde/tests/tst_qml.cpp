@@ -616,6 +616,175 @@ private slots:
     // The pointer is the process's, not the test's: left over a window's place, the next window has something hovered.
     void cleanup() { QCursor::setPos(-10000, -10000); }
 
+    // docs/api.md "Routines": no page without the capability; a proposal is approved only as it was shown, and never
+    // looks active before that.
+    void routinesAreShownOnlyWithTheirCapabilityAndAProposalIsApprovedAsShown()
+    {
+        {
+            Harness s;
+            QVERIFY(s.waitConnected());
+            s.settle(300);
+            QVERIFY(!shown(s, "routinesRow"));
+            s.openSettings("connections");
+            QVERIFY(!shown(s, "settingsTab-connections"));
+            QVERIFY(!shown(s, "connectionsPane"));
+        }
+        Harness s(true, false);
+        s.daemon.seedRoutines();
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "routinesRow"));
+        click(s, "routinesRow");
+        QTRY_VERIFY(shown(s, "routine_r2"));
+        s.shot(schemeName() + "-routines");
+        QVERIFY(!shown(s, "routineOn-r2") && !shown(s, "routineRunNow-r2"));
+        QCOMPARE(wordsOf(s, "routineStatus-r2"), QString("Proposed. It does not run until you approve it."));
+        // An agent's words are never markup.
+        QCOMPARE(wordsOf(s, "routineName-r2"), QString("Nightly <b>check</b>"));
+        QCOMPARE(s.itemNamed("routineName-r2")->property("textFormat").toInt(), int(Qt::PlainText));
+        // Not at once: a click meant for what stood there before approves nothing.
+        QTRY_VERIFY(s.itemNamed("routineApprove-r1")->isEnabled());
+        QVERIFY(press(s, "routineApprove-r1"));
+        QTRY_COMPARE(s.server.countOf("routines.approve"), 1);
+        for (const auto &[method, params] : s.server.requests())
+            if (method == "routines.approve") QCOMPARE(params, (QJsonObject{{"id", "r1"}, {"at", "2026-12-30T10:00:00.123456Z"}}));
+        QJsonObject changed = s.daemon.routineList.at(0).toObject();
+        QJsonObject proposal = changed.value("proposal").toObject();
+        proposal.insert("at", "2026-12-30T12:00:00Z");
+        changed.insert("proposal", proposal);
+        s.daemon.routineList.replace(0, changed);
+        s.daemon.routinesChanged();
+        QTRY_VERIFY(!s.itemNamed("routineApprove-r1")->isEnabled());
+
+        click(s, "routineNew");
+        QTRY_VERIFY(isOpen(s, "routineForm"));
+        write(s, "routineFormName", "Nightly");
+        write(s, "routineFormPrompt", "Look at the logs.");
+        QCOMPARE(wordsOf(s, "routineFormProblem"), QString());
+        s.shot(schemeName() + "-routines-form");
+        QVERIFY(press(s, "routineFormButtonsAccept"));
+        QTRY_COMPARE(s.server.countOf("routines.save"), 1);
+        QTRY_VERIFY(!isOpen(s, "routineForm"));
+
+        s.openSettings("connections");
+        QTRY_VERIFY(shown(s, "connectionsPane"));
+        QTRY_VERIFY(shown(s, "server_v1"));
+        QVERIFY(press(s, "serverRemove-v1"));
+        QTRY_VERIFY(isOpen(s, "connectionRemove"));
+        QVERIFY(wordsOf(s, "serverRemoveText").endsWith("Used by the routine Morning report: the next run needs you."));
+        closed(s, "connectionRemove");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // docs/api.md "Routines": the notice of a proposal is shown as others, and a click leads to it.
+    void theNoticeOfAProposedRoutineLeadsToIt()
+    {
+        Harness s(true, false);
+        QList<KNotification *> sent; // without a sender a test's notification is closed at once
+        s.window->setNotificationSender([&](KNotification *n) { sent << n; }, [](KNotification *) {});
+        s.daemon.seedRoutines();
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        s.settle(600);
+        s.daemon.pushNotice("routine_proposed", "Nightly <b>check</b>", "helper proposes a routine.", "s3");
+        QTRY_VERIFY(s.window->lastNotification() && s.window->lastNotification()->defaultAction());
+        QCOMPARE(s.window->lastNotification()->title(), QString("Nightly &lt;b&gt;check&lt;/b&gt;"));
+        Q_EMIT s.window->lastNotification()->defaultAction()->activated();
+        QTRY_COMPARE(s.controller.section(), QString("routines"));
+        QVERIFY(s.controller.selectedAgentId().isEmpty());
+        // On the card, not on a button: a stray Space answers nothing.
+        QTRY_VERIFY(s.itemNamed("routine_r2") && s.itemNamed("routine_r2")->hasActiveFocus());
+        s.settle(1300);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Space);
+        s.settle(300);
+        QCOMPARE(s.server.countOf("routines.reject") + s.server.countOf("routines.approve"), 0);
+        // "Approve" waits from when the card is seen, not from when it was made.
+        s.openInbox();
+        s.settle(1300);
+        QMetaObject::invokeMethod(s.mainView(), "openRoutines");
+        QTRY_VERIFY(shown(s, "routineApprove-r2"));
+        QVERIFY(!s.itemNamed("routineApprove-r2")->isEnabled());
+        QTRY_VERIFY(s.itemNamed("routineApprove-r2")->isEnabled());
+    }
+
+    // The repository of the form is the one the owner chose, whatever happens to the list.
+    void theRoutineFormKeepsTheRepositoryChosen()
+    {
+        Harness s(true, false);
+        s.daemon.seedRoutines();
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "routinesRow"));
+        click(s, "routinesRow");
+        click(s, "routineNew");
+        QTRY_VERIFY(isOpen(s, "routineForm"));
+        auto *form = serverDialog(s, "routineForm");
+        const auto held = [form](const char *key) { return form->property("held").toMap().value(key).toString(); };
+        write(s, "routineFormName", "Nightly");
+        write(s, "routineFormPrompt", "Look at the logs.");
+        QVERIFY(press(s, "routinePlace-worktree"));
+        auto *repo = s.itemNamed("routineRepo");
+        const QString first = repo->property("model").toStringList().value(0);
+        QVERIFY(!first.isEmpty());
+        QVERIFY(QMetaObject::invokeMethod(repo, "activated", Q_ARG(int, 0)));
+        QCOMPARE(held("repoPath"), first);
+        QCOMPARE(repo->property("editText").toString(), first);
+        QCOMPARE(wordsOf(s, "routineFormProblem"), QString());
+
+        const int before = int(repo->property("model").toStringList().size());
+        s.controller.call("repos.save", {{"repo", QVariantMap{{"path", "/a/added"}, {"default_base_branch", "main"}, {"default_agent", "claude"}}}}, {});
+        QTRY_COMPARE(repo->property("model").toStringList().size(), before + 1);
+        s.settle(200);
+        QCOMPARE(held("repoPath"), first);
+        QCOMPARE(repo->property("editText").toString(), first);
+        closed(s, "routineForm");
+
+        // A routine without an agent says so and keeps none.
+        QJsonObject one = s.daemon.routineList.at(0).toObject();
+        one.remove("agent");
+        s.daemon.routineList.replace(0, one);
+        s.daemon.routinesChanged();
+        s.settle(400);
+        QVERIFY(press(s, "routineEdit-r1"));
+        QTRY_VERIFY(isOpen(s, "routineForm"));
+        QCOMPARE(s.itemNamed("routineAgent")->property("displayText").toString(), QString("The default agent"));
+        QCOMPARE(held("agent"), QString());
+        closed(s, "routineForm");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // The wait of "Approve" and "Reject" covers what is on screen, not only which proposal it is.
+    void theAnswerToAProposalWaitsAgainWhenWhatIsShownChanges()
+    {
+        Harness s(true, false);
+        s.daemon.seedRoutines();
+        s.server.setHandler("saved_servers.list", [](const QJsonObject &) { return FakeReply::error(-32000, "The book is broken."); });
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "routinesRow"));
+        click(s, "routinesRow");
+        const auto enabled = [&s](const char *name) { return s.itemNamed(name) && s.itemNamed(name)->isEnabled(); };
+        QTRY_VERIFY(enabled("routineReject-r1"));
+        s.settle(1300);
+        QVERIFY(!enabled("routineApprove-r1"));
+        // The names arrive: they have not been read yet.
+        s.server.setHandler("saved_servers.list", [&s](const QJsonObject &) { return FakeReply::ok(s.daemon.serverLists.value("saved")); });
+        QVERIFY(press(s, "routineRetry-r1"));
+        QTRY_VERIFY(!shown(s, "routineWhy-r1"));
+        QVERIFY(!enabled("routineApprove-r1"));
+        QVERIFY(!enabled("routineReject-r1"));
+        QTRY_VERIFY(enabled("routineApprove-r1"));
+        QTRY_VERIFY(enabled("routineApprove-r2"));
+        // The routine above goes: the buttons of the one below are somewhere else now.
+        s.daemon.routineList.removeAt(0);
+        s.daemon.routinesChanged();
+        QTRY_VERIFY(!s.itemNamed("routine_r1") || !s.itemNamed("routine_r1")->isVisible());
+        QTRY_VERIFY(!enabled("routineApprove-r2"));
+        QVERIFY(!enabled("routineReject-r2"));
+        QTRY_VERIFY(enabled("routineApprove-r2"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void everyQmlFileCompiles()
     {
         QQmlEngine engine;

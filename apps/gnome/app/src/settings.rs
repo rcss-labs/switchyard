@@ -62,6 +62,8 @@ pub struct SettingsView {
     templates: Rc<crate::templates_page::TemplatesPage>,
     /// Built once too: it keeps what is open on it.
     disk: Rc<crate::copies::DiskPage>,
+    /// The saved connections: the list of an agent's servers, given another owner. Built once.
+    connections: Rc<crate::servers_tab::ServersTab>,
     /// The pages the drop-down lists now.
     listed: RefCell<Vec<SettingsPage>>,
 }
@@ -363,10 +365,10 @@ impl SettingsView {
         tab_holder.append(&strip);
         tab_holder.append(&dropdown);
         tab_bin.set_child(Some(&tab_holder));
-        // All ten tabs are about 969 px wide: below 1000 px they become a drop-down.
+        // All eleven tabs are about 1083 px wide: below 1100 px they become a drop-down.
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            1000.0,
+            1099.0,
             adw::LengthUnit::Px,
         ));
         narrow.add_setter(&strip, "visible", Some(&false.to_value()));
@@ -384,6 +386,10 @@ impl SettingsView {
 
         let disk = crate::copies::DiskPage::new(ctx.clone());
         stack.add_named(&disk.root, Some("disk"));
+
+        let connections = crate::servers_tab::ServersTab::new(ctx.clone());
+        connections.set_agent(SAVED_OWNER);
+        stack.add_named(&connections.root, Some("connections"));
 
         let view = Rc::new(SettingsView {
             root,
@@ -407,6 +413,7 @@ impl SettingsView {
             limits_live: RefCell::new(None),
             templates,
             disk,
+            connections,
             listed: RefCell::default(),
         });
         view.offer(&view.ctx.controller.snapshot());
@@ -490,6 +497,12 @@ impl SettingsView {
         } else {
             page
         };
+        let saved = state.has(CAPABILITY_SAVED_SERVERS);
+        let page = if page == SettingsPage::Connections && connected && !saved {
+            SettingsPage::General
+        } else {
+            page
+        };
         self.current.set(page);
         if page == SettingsPage::Agents {
             self.ctx.controller.load_programs();
@@ -525,6 +538,11 @@ impl SettingsView {
             self.disk.refresh(&state);
             return;
         }
+        if page == SettingsPage::Connections {
+            self.stack.set_visible_child_name("connections");
+            self.connections.refresh(&state);
+            return;
+        }
         let content = match page {
             SettingsPage::General => self.general(&state),
             SettingsPage::Sources => self.sources(&state),
@@ -534,7 +552,7 @@ impl SettingsView {
             SettingsPage::FinishDefaults => self.finish_defaults(&state),
             SettingsPage::Obsidian => self.obsidian(&state),
             SettingsPage::Telemetry => self.telemetry(&state),
-            SettingsPage::Templates | SettingsPage::Disk => return,
+            SettingsPage::Templates | SettingsPage::Disk | SettingsPage::Connections => return,
         };
         if let Some(old) = self.stack.child_by_name("page") {
             self.stack.remove(&old);
@@ -608,6 +626,14 @@ impl SettingsView {
         }
         if self.current.get() == SettingsPage::Templates {
             return self.templates.refresh(state);
+        }
+        if self.current.get() == SettingsPage::Connections {
+            if matches!(state.connection, Connection::Connected { .. })
+                && !state.has(CAPABILITY_SAVED_SERVERS)
+            {
+                return self.show_page(SettingsPage::General);
+            }
+            return self.connections.refresh(state);
         }
         // A Core without it has no such page.
         if self.current.get() == SettingsPage::Telemetry

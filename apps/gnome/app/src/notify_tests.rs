@@ -16,8 +16,8 @@ use switchyard_proto::NoticeKind;
 
 /// What is on the desktop now, and every post in order.
 #[derive(Default)]
-struct Recorded {
-    posts: RefCell<Vec<(String, Posted)>>,
+pub(crate) struct Recorded {
+    pub(crate) posts: RefCell<Vec<(String, Posted)>>,
     out: RefCell<Vec<String>>,
 }
 

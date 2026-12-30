@@ -15,6 +15,7 @@ pub mod proc;
 pub mod query;
 pub mod rdp;
 pub mod rdp_open;
+pub mod routine;
 pub mod run;
 pub mod secret_input;
 pub mod servers;

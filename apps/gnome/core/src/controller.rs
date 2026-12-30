@@ -176,6 +176,7 @@ mod copies;
 mod engine_switch;
 mod insight;
 mod plan;
+mod routines;
 mod servers;
 mod tickets;
 mod tools;
@@ -408,6 +409,12 @@ impl Controller {
                 self.load_calendar();
                 self.load_hold();
                 self.load_servers();
+                // A change that was on its way went with the old connection.
+                self.update(|s| s.routines.busy.clear());
+                self.load_routines();
+                if self.snapshot().routines.shown {
+                    self.load_saved_connections();
+                }
                 self.read_copies_again();
                 self.read_insight_again();
                 self.probe_answer_support();
@@ -483,8 +490,11 @@ impl Controller {
                 let reload_plan = matches!(event, Event::PlanChanged {});
                 let reload_tunnels = matches!(event, Event::TunnelsChanged {});
                 let reload_boards = self.moves_a_board(&event);
+                let reload_routines = matches!(event, Event::RoutinesChanged {});
+                let reload_saved = matches!(event, Event::SavedServersChanged {});
                 let servers_of = match &event {
                     Event::ServersChanged { session_id } => Some(session_id.clone()),
+                    Event::SavedServersChanged {} => Some(SAVED_OWNER.to_string()),
                     _ => None,
                 };
                 let reload_teach = match &event {
@@ -545,6 +555,15 @@ impl Controller {
                 }
                 if reload_boards {
                     self.boards_changed();
+                }
+                if reload_routines {
+                    self.load_routines();
+                }
+                if reload_saved {
+                    let part = self.snapshot().routines;
+                    if part.shown || part.saved.is_some() {
+                        self.load_saved_connections();
+                    }
                 }
                 if servers_of.is_some() && self.snapshot().servers.shown == servers_of {
                     self.load_servers();

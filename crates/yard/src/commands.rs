@@ -71,6 +71,9 @@ pub enum Command {
     /// The plan that the owner sees in Switchyard: state it, and say where a step stands
     #[command(subcommand)]
     Plan(crate::plan::PlanCommand),
+    /// Routines: agents that start by themselves at set times; you can propose one
+    #[command(subcommand)]
+    Routine(crate::routine::RoutineCommand),
     /// What Switchyard sends about your agents to your collector
     #[command(subcommand)]
     Telemetry(crate::telemetry::TelemetryCommand),
@@ -467,6 +470,7 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         }
         Command::Statusline { .. } | Command::Conversation { .. } => Ok(()),
         Command::Plan(command) => crate::plan::run(&ctx.socket, command, require_session, out),
+        Command::Routine(command) => crate::routine::run(&ctx.socket, command, out),
         Command::Telemetry(command) => crate::telemetry::run(&ctx.socket, command, out),
         Command::Creds(CredsCommand::Aws { session, binding }) => {
             creds_aws(&ctx, session, binding, out)

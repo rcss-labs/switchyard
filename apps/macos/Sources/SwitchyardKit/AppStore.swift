@@ -49,6 +49,7 @@ public enum Route: Hashable, Sendable {
     case branches
     case extensions
     case hosts
+    case routines
     case settings
 
     public var saved: String {
@@ -67,13 +68,14 @@ public enum Route: Hashable, Sendable {
         case .branches: return "branches"
         case .extensions: return "extensions"
         case .hosts: return "hosts"
+        case .routines: return "routines"
         case .settings: return "settings"
         }
     }
     public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
         else if saved.hasPrefix("terminal:") { self = .terminal(String(saved.dropFirst(9))) }
-        else { self = [Route.questions, .plan, .boards, .timeline, .logs, .search, .usage, .machine, .branches, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
+        else { self = [Route.questions, .plan, .boards, .timeline, .logs, .search, .usage, .machine, .branches, .extensions, .hosts, .routines, .settings].first { $0.saved == saved } ?? .inbox }
     }
 }
 
@@ -236,7 +238,7 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; servers.closeEditor(); closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() }; if route == .plan { plan.entered() } else if oldValue == .plan { plan.left(byOwner: !routingByItself) }; leftInstruments(); branches.forgetError(); running.forgetError() }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; servers.closeEditor(); routines.left(); closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() }; if route == .plan { plan.entered() } else if oldValue == .plan { plan.left(byOwner: !routingByItself) }; leftInstruments(); branches.forgetError(); running.forgetError() }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
@@ -276,6 +278,7 @@ public final class AppStore {
     public let plan = PlanModel()
     public let timeline = TimelineModel(), tunnels = TunnelsModel(), logReader = LogReaderModel()
     public let servers = ServersModel()
+    public let routines = RoutinesModel()
     /// Whether the app was in front before the present event; the app sets it.
     @ObservationIgnored public var wasInFront: @MainActor () -> Bool = { true }
     /// The route changes without the owner having done anything in this app.
@@ -458,6 +461,11 @@ public final class AppStore {
         if plan.supported { Task { await plan.connected() } }
         else if route == .plan { route = .inbox }
         takeReach(caps)
+        servers.savedSupported = caps.contains(Capabilities.savedServers)
+        routines.supported = caps.contains(Capabilities.routines)
+        if routines.supported { Task { await routines.load() } }
+        else if route == .routines { route = .inbox }
+        Task { await servers.savedChanged() }
         launcherSupported = caps.contains(Capabilities.launcher)
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
@@ -627,6 +635,7 @@ public final class AppStore {
         timeline.store = self
         tunnels.store = self
         servers.store = self
+        routines.store = self
         logReader.store = self
         copies.store = self
         branches.store = self
@@ -1189,6 +1198,8 @@ public final class AppStore {
         case .planChanged: Task { await plan.load() }
         case .tunnelsChanged: Task { await tunnels.changed() }
         case .serversChanged(let id): Task { await servers.changed(id) }
+        case .savedServersChanged: Task { await servers.savedChanged() }
+        case .routinesChanged: Task { await routines.load() }
         case .logChanged(let file): logReader.take(file)
         case .logFilterChanged(let id, let filter): logReader.take(filter, of: id)
         case .limitsChanged(let new): limits.take(new)
@@ -1380,6 +1391,7 @@ public final class AppStore {
         else if let sessionId, [.pullRequestChecks, .pullRequestReview, .pullRequestReady, .pullRequestMerged].contains(kind) {
             open(agent: sessionId, panel: .pull)
         }
+        else if kind == .routineProposed, routines.supported { route = .routines; routines.showProposal(from: sessionId) }
         else if let sessionId, kind == .serverNeedsYou, servers.supported {
             open(agent: sessionId, panel: .servers)
         }

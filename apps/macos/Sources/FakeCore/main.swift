@@ -3,7 +3,7 @@ import Foundation
 import SwitchyardKit
 
 // Fake Switchyard Core for UI development. Usage: FakeCore [--socket PATH] [--empty]
-let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--docker running|empty|not-installed|not-running|no-access|absent] [--no-remote-control] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs] [--direct] [--questions] [--next] [--watch] [--copies] [--instruments] [--timeline] [--servers] [--calendar SCENE] [--samples FOLDER]\n  Serves sample agents, inbox items and hosts over the Core socket."
+let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--docker running|empty|not-installed|not-running|no-access|absent] [--no-remote-control] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs] [--direct] [--questions] [--next] [--watch] [--copies] [--instruments] [--timeline] [--servers] [--routines] [--calendar SCENE] [--samples FOLDER]\n  Serves sample agents, inbox items and hosts over the Core socket."
 var socketPath = CoreClient.defaultSocketPath()
 var empty = false
 var missing: [AgentKind] = []
@@ -22,6 +22,7 @@ var copies = false
 var instruments = false
 var timeline = false
 var servers = false
+var routines = false
 var calendarScene: FakeCalendar.Scene?
 var samples: String?
 var update = FakeCoreState.UpdateScenario.available
@@ -45,6 +46,7 @@ while let arg = args.popFirst() {
     case "--instruments": instruments = true
     case "--timeline": timeline = true
     case "--servers": servers = true
+    case "--routines": routines = true
     case "--calendar":
         guard let name = args.popFirst(), let chosen = FakeCalendar.Scene(rawValue: name) else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
         calendarScene = chosen
@@ -85,6 +87,7 @@ if watch { server.state.enableWatch() }
 if copies { server.state.enableCopies() }
 if instruments { server.state.enableInstruments() }
 if servers { server.state.enableServers() }
+if routines { server.state.enableRoutines() }
 if let calendarScene { server.state.offerCalendar(calendarScene) }
 if timeline { server.state.reach.offered.insert("timeline") }
 if !empty { server.state.machineScenario = machine }
