@@ -52,7 +52,8 @@ void BoardsController::setShown(bool shown)
         return;
     }
     m_minute.start();
-    m_error.clear();
+    m_errors.clear();
+    m_readError.clear();
     read();
     refresh();
 }
@@ -69,8 +70,11 @@ void BoardsController::read()
     const int asked = ++m_asked;
     m_rpc(QStringLiteral("boards.list"), {}, [this, asked](const RpcResult &r) {
         if (asked != m_asked) return;
-        if (!r.ok) m_error = r.errorMessage;
-        else {
+        if (!r.ok) {
+            m_readBoard = 0;
+            m_readError = r.errorMessage;
+        } else {
+            readWorked();
             m_views.clear();
             for (const auto &v : r.result.toArray()) m_views << v.toObject();
         }
@@ -81,16 +85,23 @@ void BoardsController::read()
 void BoardsController::refresh()
 {
     if (!listed()) return;
-    m_error.clear();
-    emit changed();
-    m_rpc(QStringLiteral("boards.refresh"), {{"id", double(m_current)}}, [this](const RpcResult &r) {
+    const quint64 board = m_current;
+    m_rpc(QStringLiteral("boards.refresh"), {{"id", double(board)}}, [this, board](const RpcResult &r) {
         if (!r.ok) {
-            m_error = r.errorMessage;
+            m_readBoard = board;
+            m_readError = r.errorMessage;
             emit changed();
         } else {
+            readWorked();
             take(r.result.toObject());
         }
     });
+}
+
+void BoardsController::readWorked()
+{
+    m_readError.clear();
+    m_readBoard = 0;
 }
 
 void BoardsController::take(const QJsonObject &view)
@@ -128,7 +139,6 @@ void BoardsController::choose(int index)
 {
     if (index < 0 || index >= m_chosen.size() || idOf(m_chosen.at(index).toObject()) == m_current) return;
     m_current = idOf(m_chosen.at(index).toObject());
-    m_error.clear();
     rebuild();
 }
 
@@ -232,13 +242,13 @@ void BoardsController::call(const QString &method, const QString &key, QJsonObje
     const QString pending = pendingKey(board, key);
     if (!listed() || key.isEmpty() || m_pending.contains(pending)) return;
     m_pending.insert(pending);
-    m_error.clear();
+    m_errors.remove(board);
     params.insert("board_id", double(board));
     params.insert("key", key);
     rebuild();
-    m_rpc(method, params, [this, board, pending](const RpcResult &r) {
+    m_rpc(method, params, [this, board, key, pending](const RpcResult &r) {
         m_pending.remove(pending);
-        if (!r.ok) m_error = r.errorMessage;
+        if (!r.ok) m_errors.insert(board, key + ": " + r.errorMessage);
         else answered(board, r.result.toObject());
         rebuild();
         if (r.ok) read();
@@ -287,10 +297,13 @@ void BoardsController::askStatuses(double id)
     if (!m_supported) return;
     const QString key = QString::number(quint64(id));
     m_rpc(QStringLiteral("boards.statuses"), {{"id", id}}, [this, key](const RpcResult &r) {
-        if (!r.ok) return; // the choice stays as it is stored
-        const QVariantList list = r.result.toArray().toVariantList();
-        if (m_statuses.value(key).toList() == list) return;
-        m_statuses.insert(key, list);
+        if (!r.ok) {
+            // The choice stays as it is stored.
+            m_statusProblems.insert(key, r.errorMessage);
+        } else {
+            m_statuses.insert(key, r.result.toArray().toVariantList());
+            m_statusProblems.remove(key);
+        }
         emit statusesChanged();
     });
 }

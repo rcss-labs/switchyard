@@ -168,6 +168,21 @@ AppController::AppController(QObject *parent)
     connect(&m_shells, &PlainTerminals::selectedChanged, this, boardsShown);
     connect(this, &AppController::viewChanged, this, boardsShown);
     connect(&m_boards, &BoardsController::agentRequested, this, [this](const QString &id) { openAgent(id, QStringLiteral("terminal")); });
+    // An agent of a Jira ticket came, changed its state or went: the cards say which tickets have one.
+    const auto ticketAgents = [this] {
+        QStringList now;
+        for (const Session &s : m_agents.all())
+            if (s.sourceItemId.startsWith(QLatin1String("jira:"))) now << s.id + ' ' + QString::number(int(s.state));
+        now.sort();
+        if (const QString joined = now.join(','); joined != m_ticketAgents) {
+            m_ticketAgents = joined;
+            m_boards.boardsChanged();
+        }
+    };
+    connect(&m_agents, &QAbstractItemModel::dataChanged, this, ticketAgents);
+    connect(&m_agents, &QAbstractItemModel::rowsInserted, this, ticketAgents);
+    connect(&m_agents, &QAbstractItemModel::rowsRemoved, this, ticketAgents);
+    connect(&m_agents, &QAbstractItemModel::modelReset, this, ticketAgents);
     // Calendar and held notifications
     connect(this, &AppController::settingsChanged, this, [this] { m_calendar.setSettings(m_settings.received.value("calendar").toObject()); });
     connect(&m_calendar, &Calendar::openRequested, this, [this](const QString &url) { m_opener->openUrl(QUrl(url)); });

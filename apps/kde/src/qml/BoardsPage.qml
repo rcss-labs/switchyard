@@ -69,13 +69,28 @@ Rectangle {
             id: drag
             target: null
             grabPermissions: PointerHandler.CanTakeOverFromAnything
-            onActiveChanged: active ? handle.Drag.start() : handle.Drag.drop()
+            property bool taken: false
+            function follow() {
+                handle.x = centroid.position.x
+                handle.y = centroid.position.y
+            }
+            onCentroidChanged: if (active) follow()
+            // Let go, or the pointer taken away: Qt says which only after the handler stopped, so the drop waits for it.
+            onActiveChanged: {
+                if (!active) { Qt.callLater(card.letGo); return }
+                taken = false
+                follow()
+                handle.Drag.start()
+            }
+            onCanceled: taken = true
+        }
+        function letGo() {
+            if (drag.taken) handle.Drag.cancel()
+            else handle.Drag.drop()
         }
         Item {
             id: handle
             readonly property string ticketKey: card.key
-            x: drag.centroid.position.x
-            y: drag.centroid.position.y
             Drag.keys: ["switchyard-board-ticket"]
             Drag.source: handle
         }
@@ -92,6 +107,9 @@ Rectangle {
                     implicitHeight: Look.size(20)
                     Accessible.name: "Open the agent of " + card.key
                     onClicked: page.openAgent(card.row.session_id)
+                    // Else Enter goes on to the card, which opens Jira.
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
                 }
             }
             Words { objectName: "boardTitle_" + card.key; text: card.row.title; wrapMode: Text.Wrap; Layout.fillWidth: true }
@@ -200,9 +218,19 @@ Rectangle {
             objectName: "boardsProblem"
             Layout.fillWidth: true
             Layout.margins: visible ? Look.s : 0
-            visible: page.board.problem !== "" || page.boards.error !== ""
-            type: page.boards.error !== "" ? Kirigami.MessageType.Error : Kirigami.MessageType.Warning
-            text: app.plainText(page.boards.error !== "" ? page.boards.error : page.board.problem)
+            readonly property string wrong: page.boards.error || page.boards.readError
+            visible: page.board.problem !== "" || wrong !== ""
+            type: wrong !== "" ? Kirigami.MessageType.Error : Kirigami.MessageType.Warning
+            text: app.plainText(wrong || page.board.problem)
+        }
+        Words {
+            objectName: "boardsReading"
+            visible: !page.board.read && page.board.problem === "" && page.boards.readError === ""
+            Layout.fillWidth: true
+            Layout.leftMargin: Look.l
+            Layout.topMargin: Look.s
+            quiet: true
+            text: "Reading the board\u2026"
         }
         Words {
             objectName: "boardsMore"
@@ -214,52 +242,59 @@ Rectangle {
             quiet: true
             text: "Jira has more tickets than are shown here."
         }
-        Flickable {
-            id: sideways
+        // "Send to Agent" stands still at the left: a card far to the right can be dropped, and a failure stays in sight.
+        RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.margins: Look.m
-            contentWidth: Math.max(width, row.implicitWidth)
-            contentHeight: height
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            flickableDirection: Flickable.HorizontalFlick
-            QQC2.ScrollBar.horizontal: ThinBar {}
-            RowLayout {
-                id: row
-                height: sideways.height
-                spacing: Look.s
-                BoardColumn {
-                    objectName: "boardColumn_send"
-                    title: "Send to Agent"
-                    model: page.boards.sends
-                    delegate: Send {}
-                    header: Words {
-                        width: ListView.view.width
-                        height: implicitHeight + Look.m
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.Wrap
-                        quiet: true
-                        text: "Drop a ticket here"
-                    }
-                    // The only column that takes a drop.
-                    DropArea {
-                        id: drop
-                        anchors.fill: parent
-                        keys: ["switchyard-board-ticket"]
-                        onDropped: (event) => { page.boards.send(event.source.ticketKey); event.accept() }
-                        Rectangle { anchors.fill: parent; radius: Look.cardRadius; visible: drop.containsDrag; color: Qt.alpha(Look.focus, 0.25) }
-                    }
+            spacing: Look.s
+            BoardColumn {
+                objectName: "boardColumn_send"
+                title: "Send to Agent"
+                model: page.boards.sends
+                delegate: Send {}
+                header: Words {
+                    width: ListView.view.width
+                    height: implicitHeight + Look.m
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    quiet: true
+                    text: "Drop a ticket here"
                 }
-                Repeater {
-                    model: page.boards.columns
-                    delegate: BoardColumn {
-                        required property var modelData
-                        required property int index
-                        objectName: "boardColumn_" + (index + 1)
-                        title: modelData.name
-                        model: modelData.rows
-                        delegate: Card {}
+                // The only column that takes a drop.
+                DropArea {
+                    id: drop
+                    anchors.fill: parent
+                    keys: ["switchyard-board-ticket"]
+                    onDropped: (event) => { page.boards.send(event.source.ticketKey); event.accept() }
+                    Rectangle { anchors.fill: parent; radius: Look.cardRadius; visible: drop.containsDrag; color: Qt.alpha(Look.focus, 0.25) }
+                }
+            }
+            Flickable {
+                id: sideways
+                objectName: "boardsSideways"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: Math.max(width, row.implicitWidth)
+                contentHeight: height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.HorizontalFlick
+                QQC2.ScrollBar.horizontal: ThinBar {}
+                RowLayout {
+                    id: row
+                    height: sideways.height
+                    spacing: Look.s
+                    Repeater {
+                        model: page.boards.columns
+                        delegate: BoardColumn {
+                            required property var modelData
+                            required property int index
+                            objectName: "boardColumn_" + (index + 1)
+                            title: modelData.name
+                            model: modelData.rows
+                            delegate: Card {}
+                        }
                     }
                 }
             }
@@ -294,7 +329,14 @@ Rectangle {
                     Layout.fillWidth: true
                     Accessible.name: "Repo"
                     model: app.repos.map(r => r.path)
-                    onActivated: { const known = app.repos.find(r => r.path === currentText); base.text = known ? known.default_base_branch || "" : "" }
+                    // Picked or typed: another repository has its own base branch.
+                    property string last
+                    onEditTextChanged: {
+                        if (editText === last) return
+                        last = editText
+                        const known = app.repos.find(r => r.path === editText)
+                        base.text = known ? known.default_base_branch || "" : ""
+                    }
                 }
                 Words { visible: text !== ""; text: repoDialog.reason; quiet: true; wrapMode: Text.Wrap; Layout.fillWidth: true }
             }

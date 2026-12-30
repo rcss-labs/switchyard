@@ -48,6 +48,15 @@ ColumnLayout {
             }
             label: board.name
             hint: "In Progress means"
+            more: Words {
+                objectName: "boardStatusProblem_" + row.modelData
+                readonly property string problem: app.boards.statusProblems[row.modelData] || ""
+                visible: problem !== ""
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Look.toneInk("bad")
+                text: "The statuses of this board could not be read: " + problem
+            }
             Component.onCompleted: app.boards.askStatuses(Number(modelData))
             Dropdown {
                 id: status

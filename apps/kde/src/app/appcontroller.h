@@ -174,6 +174,7 @@ public:
     sy::WorkersController m_workers;
     sy::ConnectorsController m_connectorCards;
     sy::BoardsController m_boards;
+    QString m_ticketAgents; ///< the agents of Jira tickets with their states, as the boards were last told
     sy::Hold m_hold;
     sy::Calendar m_calendar; // after m_hold, which it reads
     sy::QuestionsController m_questions;

@@ -578,9 +578,9 @@ static void waitingSwitch(Harness &s, const AgentKind &agent, SwitchPhase phase,
 
 // ---- Jira boards ---------------------------------------------------------------------------------
 
-static void openBoards(Harness &s)
+static void openBoards(Harness &s, bool seed = true)
 {
-    s.daemon.seedBoards();
+    if (seed) s.daemon.seedBoards();
     s.server.listen();
     QVERIFY(s.waitConnected());
     s.controller.selectAgent("");
@@ -11426,6 +11426,174 @@ void theJiraCardChoosesBoardsAndWhatInProgressMeans()
     QTRY_COMPARE(s.daemon.settings.toJson().value("jira_boards").toArray(),
                  (QJsonArray{QJsonObject{{"id", 8}, {"name", "Web board"}, {"in_progress", "4"}}}));
     QTRY_VERIFY(shown(s, "boardsRow"));
+}
+
+void aJiraBoardNeverReadSaysThatItIsBeingRead()
+{
+    Harness s(true, false);
+    s.daemon.seedBoards();
+    s.daemon.boardViews[0].remove("read_at");
+    s.daemon.boardViews[0].insert("columns", QJsonArray());
+    openBoards(s, false);
+    QTRY_VERIFY(shown(s, "boardsReading"));
+    QCOMPARE(::textOf(s, "boardsReading"), QString("Reading the board\u2026"));
+    QJsonObject view = s.daemon.boardViews[0];
+    view.insert("problem", "Jira cannot be reached");
+    s.daemon.boardViews[0] = view;
+    s.daemon.boardsChanged(7);
+    QTRY_VERIFY(!shown(s, "boardsReading"));
+}
+
+void anErrorOfAReadingGoesWithTheNextGoodOneAndAnActionsStaysWithItsBoard()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    const auto problem = [&] {
+        auto *bar = s.itemNamed("boardsProblem");
+        return bar && bar->isVisible() ? bar->property("text").toString().remove(QChar(0x2060)) : QString();
+    };
+    s.server.setHandler("boards.list", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "no reading"); });
+    s.daemon.boardsChanged(7);
+    QTRY_VERIFY(problem().contains("no reading"));
+    s.daemon.installBoards();
+    s.daemon.boardsChanged(7);
+    QTRY_COMPARE(problem(), QString());
+    // A send that fails after the owner went to the other board.
+    s.daemon.boardSendDeferred = true;
+    s.controller.boards()->send("FIX-1");
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 1);
+    s.controller.boards()->choose(1);
+    s.server.release("boards.send", FakeReply::error(error_code::Internal, "refused"));
+    s.settle();
+    QVERIFY(!problem().contains("refused"));
+    s.controller.boards()->choose(0);
+    s.settle();
+    QVERIFY2(problem().contains("FIX-1: refused"), qPrintable(problem()));
+    // A good reading leaves the error of the action.
+    s.daemon.boardsChanged(7);
+    s.settle();
+    QVERIFY(problem().contains("FIX-1: refused"));
+}
+
+void sendToAgentStaysInSightAndADragOnAWideBoardDragsTheCard()
+{
+    Harness s(true, false);
+    s.daemon.seedBoards();
+    QJsonArray columns;
+    for (int i = 1; i <= 8; ++i)
+        columns << QJsonObject{{"name", QString("Column %1").arg(i)}, {"status_ids", QJsonArray{QString::number(i)}},
+                               {"tickets", QJsonArray{QJsonObject{{"key", QString("FIX-%1").arg(i)}, {"title", "Ticket"},
+                                                                  {"url", "https://example.com/FIX"}, {"status", "x"}, {"type_label", "Task"}}}}};
+    s.daemon.boardViews[0].insert("columns", columns);
+    openBoards(s, false);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-3"));
+    auto *sideways = s.itemNamed("boardsSideways");
+    QVERIFY(sideways);
+    sideways->setProperty("contentX", 300.0);
+    s.settle();
+    const QRect window(QPoint(0, 0), s.window->quickWidget()->size());
+    QVERIFY(window.contains(sceneRect(s.itemNamed("boardColumn_send"))));
+    s.daemon.boardSendDeferred = true;
+    drag(s, "boardCard_FIX-3", "boardColumn_send");
+    QCOMPARE(sideways->property("contentX").toDouble(), 300.0);
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 1);
+    // Far right, the column is still there.
+    sideways->setProperty("contentX", sideways->property("contentWidth").toDouble() - sideways->width());
+    s.settle();
+    QVERIFY(window.contains(sceneRect(s.itemNamed("boardColumn_send"))));
+    drag(s, "boardCard_FIX-8", "boardColumn_send");
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 2);
+}
+
+void aCancelledDragOfATicketSendsNothing()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    auto *card = s.itemNamed("boardCard_FIX-1");
+    const QPoint start = card->mapToScene(QPointF(40, 12)).toPoint(), end = sceneRect(s.itemNamed("boardColumn_send")).center();
+    auto *view = s.window->quickWidget();
+    QTest::mousePress(view, Qt::LeftButton, {}, start);
+    for (int i = 1; i <= 8; ++i) QTest::mouseMove(view, start + (end - start) * i / 8);
+    // Something else takes the pointer away. That works only while an event is delivered: with the next move.
+    QQuickItem *handle = nullptr;
+    for (auto *item : visualItems(card))
+        if (item->property("ticketKey").toString() == "FIX-1") handle = item;
+    QVERIFY(handle);
+    bool taken = false;
+    const auto take = connect(handle, &QQuickItem::xChanged, this, [&] {
+        if (!std::exchange(taken, true)) s.itemNamed("boardsRefresh")->grabMouse();
+    });
+    QTest::mouseMove(view, end + QPoint(2, 2));
+    s.settle();
+    disconnect(take);
+    QVERIFY(taken);
+    QTest::mouseRelease(view, Qt::LeftButton, {}, end);
+    s.settle();
+    QCOMPARE(s.daemon.boardCount("boards.send"), 0);
+}
+
+void enterOnTheAgentLinkOfACardOpensTheAgent()
+{
+    Harness s(true, false);
+    FakeOpener opener;
+    s.controller.setLinkOpener(&opener);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardAgent_FIX-3"));
+    s.itemNamed("boardAgent_FIX-3")->forceActiveFocus(Qt::TabFocusReason);
+    press(s, Qt::Key_Return);
+    QTRY_COMPARE(s.controller.selectedAgentId(), QString("s1"));
+    QVERIFY(opener.urls.isEmpty());
+}
+
+void anotherRepositoryDoesNotKeepTheBaseBranchOfTheEarlierOne()
+{
+    Harness s(true, false);
+    openBoards(s);
+    s.daemon.setSend(7, "FIX-2", {{"key", "FIX-2"}, {"title", "Rotate keys"}, {"step", "repository"}, {"state", "needs_you"}});
+    QTRY_VERIFY(shown(s, "boardChooseRepo_FIX-2"));
+    click(s, "boardChooseRepo_FIX-2");
+    QTRY_VERIFY(shown(s, "boardRepoBase"));
+    s.itemNamed("boardRepoBase")->setProperty("text", "develop");
+    s.itemNamed("boardRepoBox")->setProperty("editText", "/home/bo/another");
+    QCOMPARE(::textOf(s, "boardRepoBase"), QString());
+}
+
+void theBoardIsListedAgainWhenAnAgentOfAJiraTicketComesChangesOrGoes()
+{
+    Harness s(true, false);
+    openBoards(s);
+    s.settle();
+    const auto listed = [&] { return s.server.countOf("boards.list"); };
+    int before = listed();
+    Session agent = s.daemon.sessions.first();
+    agent.id = "s-fix";
+    agent.sourceItemId = "jira:FIX-1";
+    agent.state = SessionState::Running;
+    s.daemon.sessions.insert(agent.id, agent);
+    s.daemon.pushSession(agent);
+    QTRY_COMPARE(listed(), before + 1);
+    agent.state = SessionState::Done;
+    s.daemon.sessions.insert(agent.id, agent);
+    s.daemon.pushSession(agent);
+    QTRY_COMPARE(listed(), before + 2);
+    s.daemon.sessions.remove(agent.id);
+    s.server.pushEvent({{"type", "session_removed"}, {"data", QJsonObject{{"id", agent.id}}}});
+    QTRY_COMPARE(listed(), before + 3);
+}
+
+void aBoardWhoseStatusesCannotBeReadSaysSo()
+{
+    Harness s(true, false);
+    s.daemon.seedBoards();
+    s.server.setHandler("boards.statuses", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "Jira said no"); });
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.openSettings("sources");
+    QTRY_VERIFY(shown(s, "boardStatusProblem_7"));
+    QVERIFY(::textOf(s, "boardStatusProblem_7").contains("Jira said no"));
 }
 
 void thePlanShowsOneAgentAtATime()
