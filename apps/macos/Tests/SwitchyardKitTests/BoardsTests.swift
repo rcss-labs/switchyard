@@ -103,4 +103,51 @@ import FakeCoreKit
         server.state.putBoardSend(BoardSend(key: "FIX-1", title: "Fix login", step: .repository, state: .needsYou), board: 1)
         #expect(await waitUntil { store.boards.sends.first?.actions == [.chooseRepository, .remove] })
     }
+
+    @Test func aBoardNeverReadSaysThatItIsBeingRead() async throws {
+        let (server, store) = try await loaded { $0.setBoardViews([BoardView(id: 1, name: "Platform board", kind: "")]) }
+        defer { server.stop() }
+        #expect(store.boards.current?.neverRead == true)
+        server.state.setBoardViews([])
+        await store.boards.load()
+        // Boards are chosen: this is not "choose boards", even before Core has listed one.
+        #expect(store.boards.emptyNote == .reading)
+        var draft = store.settings
+        draft.jiraBoards = []
+        #expect(await store.saveSettings(draft))
+        #expect(store.boards.emptyNote == .noneChosen)
+    }
+
+    @Test func aFailedListIsToldOverTheOlderPicture() async throws {
+        let (server, store) = try await loaded()
+        defer { server.stop() }
+        server.override = { method, _ in method == "boards.list" ? .failure(RPCFailure(-32603, "no answer")) : nil }
+        await store.boards.load()
+        #expect(store.boards.views.count == 2)
+        #expect(store.boards.problems.count == 1)
+    }
+
+    @Test func anAgentFromTheInboxReadsTheBoardAgain() async throws {
+        let (server, store) = try await loaded()
+        defer { server.stop() }
+        var agent = Session(id: "from-inbox", name: "FIX-1", agent: .claude, workspaceKind: .folder, path: "/tmp/fix-1")
+        agent.sourceItemId = "jira:FIX-1"
+        let before = sent(server, "boards.list")
+        server.broadcast(.sessionChanged(agent))
+        #expect(await waitUntil { sent(server, "boards.list") == before + 1 })
+        agent.state = .done
+        server.broadcast(.sessionChanged(agent))
+        #expect(await waitUntil { sent(server, "boards.list") == before + 2 })
+    }
+
+    @Test func aBoardUncheckedAndCheckedAgainKeepsWhatInProgressMeans() async throws {
+        let (server, store) = try await loaded()
+        defer { server.stop() }
+        let board = BoardInfo(id: 1, name: "Platform board", kind: "scrum")
+        var chosen = [JiraBoardChoice(id: 1, name: "Platform board", inProgress: "3")]
+        store.boards.choose(board, false, in: &chosen)
+        #expect(chosen.isEmpty)
+        store.boards.choose(board, true, in: &chosen)
+        #expect(chosen.first?.inProgress == "3")
+    }
 }

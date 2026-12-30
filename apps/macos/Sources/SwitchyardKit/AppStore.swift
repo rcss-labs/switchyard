@@ -1166,6 +1166,7 @@ public final class AppStore {
             starter.want(id)
             pumpTerminalStarts()
         case .sessionRemoved(let id):
+            boards.sessionChanged(session(id), nil)
             if pulls.supported { withdrawPullNotices(id, all: true) }
             if directTerminal { terminalEnded(id) }
             dropFromList([id])
@@ -1240,6 +1241,7 @@ public final class AppStore {
 
     func upsert(_ s: Session) {
         noteProgress(s)
+        boards.sessionChanged(session(s.id), s)
         if let i = sessions.firstIndex(where: { $0.id == s.id }) {
             // Every hook event of a working agent moves its last activity. Nothing shown depends on it, and a
             // change of `sessions` redraws the readers of every agent, so it goes to a side table.

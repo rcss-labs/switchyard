@@ -11,34 +11,47 @@ struct BoardsView: View {
         VStack(alignment: .leading, spacing: 10) {
             if let board = boards.current {
                 header(board)
-                if let problem = board.problem { ProblemLine(text: problem) }
+                ForEach(boards.problems, id: \.self) { ProblemLine(text: $0) }
+                if board.neverRead { reading }
                 if board.more { Text("The board has more tickets than are shown.").font(.caption).foregroundStyle(Brand.quietInk) }
-                ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: 10) {
-                        column("Send to Agent", count: boards.sends.count, target: .send) {
-                            Text("Drop a ticket here").font(.callout).foregroundStyle(Brand.quietInk)
-                                .frame(maxWidth: .infinity).padding(.vertical, 6)
-                            ForEach(boards.sends) { send in
-                                BoardSendCard(send: send) { choosing = send }
-                            }
+                HStack(alignment: .top, spacing: 10) {
+                    // Outside the scrolling: a card far right can be dropped on it, and a failure stays in sight.
+                    column("Send to Agent", count: boards.sends.count, target: .send) {
+                        Text("Drop a ticket here").font(.callout).foregroundStyle(Brand.quietInk)
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        ForEach(boards.sends) { send in
+                            BoardSendCard(send: send) { choosing = send }
                         }
-                        ForEach(Array(board.columns.enumerated()), id: \.offset) { _, part in
-                            let tickets = boards.tickets(in: part)
-                            column(part.name, count: tickets.count, target: .column) {
-                                ForEach(tickets) { BoardTicketCard(ticket: $0) }
+                    }
+                    ScrollView(.horizontal) {
+                        HStack(alignment: .top, spacing: 10) {
+                            ForEach(Array(board.columns.enumerated()), id: \.offset) { _, part in
+                                let tickets = boards.tickets(in: part)
+                                column(part.name, count: tickets.count, target: .column) {
+                                    ForEach(tickets) { BoardTicketCard(ticket: $0) }
+                                }
                             }
                         }
                     }
                 }
-            } else if let failure = boards.loadFailure {
-                EmptyState(title: "The boards could not be read", symbol: "exclamationmark.triangle", message: failure)
             } else {
-                EmptyState(title: "No board yet", symbol: "rectangle.split.3x1", message: "Choose boards in Settings, Sources, in the Jira card.")
+                switch boards.emptyNote {
+                case .noneChosen: EmptyState(title: "No board yet", symbol: "rectangle.split.3x1", message: "Choose boards in Settings, Sources, in the Jira card.")
+                case .failed(let failure): EmptyState(title: "The boards could not be read", symbol: "exclamationmark.triangle", message: failure)
+                case .reading: reading.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
         .padding(16)
         .task { await boards.enter() }
         .sheet(item: $choosing) { BoardRepositorySheet(send: $0) }
+    }
+
+    private var reading: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text("Reading the board…").foregroundStyle(Brand.quietInk)
+        }
     }
 
     private func header(_ board: BoardView) -> some View {
@@ -106,21 +119,27 @@ private struct BoardTicketCard: View {
                 Menu { actions(link) } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Ticket \(ticket.key)")
             }
-            Button { if let link { NSWorkspace.shared.open(link) } } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: ticket.title).font(.callout).lineLimit(4).multilineTextAlignment(.leading)
-                    Text(verbatim: [ticket.typeLabel, ticket.priority, ticket.assignee].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(Brand.quietInk).lineLimit(2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            // Not a Button: it would take the mouse, and a drag could not start from the title.
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: ticket.title).font(.callout).lineLimit(4).multilineTextAlignment(.leading)
+                Text(verbatim: [ticket.typeLabel, ticket.priority, ticket.assignee].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(Brand.quietInk).lineLimit(2)
             }
-            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { open(link) }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { open(link) }
             .help(link == nil ? ticket.title : "Open \(ticket.key) in Jira")
         }
         .modifier(BoardCardShape())
         .draggable(ticket.key)
         .contextMenu { actions(link) }
+    }
+
+    private func open(_ link: URL?) {
+        if let link { NSWorkspace.shared.open(link) }
     }
 
     @ViewBuilder private func actions(_ link: URL?) -> some View {
@@ -324,8 +343,7 @@ private struct ChooseBoardsSheet: View {
     private func chosen(_ board: BoardInfo) -> Binding<Bool> {
         Binding(get: { draft.jiraBoards?.contains { $0.id == board.id } == true }, set: { on in
             var list = draft.jiraBoards ?? []
-            list.removeAll { $0.id == board.id }
-            if on { list.append(JiraBoardChoice(id: board.id, name: board.name)) }
+            store.boards.choose(board, on, in: &list)
             draft.jiraBoards = list
         })
     }

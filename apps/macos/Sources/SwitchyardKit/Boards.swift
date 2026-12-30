@@ -116,6 +116,14 @@ public struct BoardView: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// What the page shows in place of a board.
+public enum BoardsEmpty: Equatable, Sendable { case noneChosen, reading, failed(String) }
+
+extension BoardView {
+    /// Core answered before Jira did: nothing is known of this board yet.
+    public var neverRead: Bool { readAt == nil && problem == nil }
+}
+
 public enum BoardWords {
     public static func readAgo(_ date: Date, now: Date) -> String {
         let minutes = Int(max(0, now.timeIntervalSince(date)) / 60)
@@ -167,6 +175,7 @@ public final class BoardsModel {
     /// An answer to an older question does not replace a newer one.
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var staleUpTo = 0
+    @ObservationIgnored private var meanings: [UInt64: String] = [:]
 
     init() {}
 
@@ -174,6 +183,28 @@ public final class BoardsModel {
     public var shown: Bool { supported && store?.settings.jiraBoards?.isEmpty == false }
 
     public var current: BoardView? { views.first { $0.id == selected } ?? views.first }
+
+    public var emptyNote: BoardsEmpty {
+        if store?.settings.jiraBoards?.isEmpty != false { return .noneChosen }
+        return loadFailure.map { .failed($0) } ?? .reading
+    }
+
+    /// Over the board: a list that Core did not answer, and why Jira did not give the board.
+    public var problems: [String] { [loadFailure, current?.problem].compactMap { $0 } }
+
+    /// A check mark in "Choose boards". A board taken off and on again keeps what "In Progress" means there.
+    public func choose(_ board: BoardInfo, _ on: Bool, in list: inout [JiraBoardChoice]) {
+        if let old = list.first(where: { $0.id == board.id }) { meanings[board.id] = old.inProgress }
+        list.removeAll { $0.id == board.id }
+        if on { list.append(JiraBoardChoice(id: board.id, name: board.name, inProgress: meanings[board.id])) }
+    }
+
+    /// A session changed. The mark of an agent comes with the list, and Core sends no `boards_changed` for an agent
+    /// of the Inbox.
+    func sessionChanged(_ old: Session?, _ new: Session?) {
+        guard store?.route == .boards, (new ?? old)?.sourceItemId?.hasPrefix("jira:") == true, old?.state != new?.state else { return }
+        Task { await load() }
+    }
 
     /// The cards of "Send to Agent". A started one stands in its own column instead.
     public var sends: [BoardSend] { current?.sends.filter { $0.state != .started } ?? [] }

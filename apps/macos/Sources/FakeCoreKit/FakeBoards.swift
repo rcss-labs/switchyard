@@ -35,6 +35,7 @@ extension FakeCoreState {
         }
     }
 
+    public func setBoardViews(_ views: [BoardView]) { lock.withLock { boards.views = views } }
     public func setBoardChoices(_ choices: [JiraBoardChoice]) { lock.withLock { settings.jiraBoards = choices } }
     public func answerBoardSend(with send: BoardSend) { lock.withLock { boards.answer = send } }
 
