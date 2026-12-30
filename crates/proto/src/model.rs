@@ -1021,6 +1021,11 @@ pub struct Settings {
     pub slack_trigger_emoji: String,
     /// `https://yumdrake.example.com`: the server of both Yumdrake logins. Empty: none.
     pub yumdrake_url: String,
+    /// Whether the Inbox has the failed runs of everybody, not only the owner's.
+    pub yumdrake_everyone: bool,
+    /// Since when it has. Core's own: what a client sends is not kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yumdrake_everyone_since: Option<DateTime<Utc>>,
     pub enabled_sources: Vec<SourceKind>,
     pub default_agent: AgentKind,
     pub scratch_root: String,
@@ -1165,6 +1170,8 @@ impl Default for Settings {
             jira_jql: "assignee = currentUser() AND statusCategory != Done".into(),
             slack_trigger_emoji: "robot_face".into(),
             yumdrake_url: String::new(),
+            yumdrake_everyone: false,
+            yumdrake_everyone_since: None,
             enabled_sources: Vec::new(),
             default_agent: AgentKind::Claude,
             scratch_root: "~/switchyard/scratch".into(),
