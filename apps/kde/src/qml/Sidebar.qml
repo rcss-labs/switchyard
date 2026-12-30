@@ -14,6 +14,7 @@ Rectangle {
     signal leftRunningRequested()
     signal searchRequested()
     signal planRequested()
+    signal routinesRequested()
     signal timelineRequested()
     signal logsRequested()
     signal teachRequested(string project)
@@ -47,6 +48,7 @@ Rectangle {
             onInboxRequested: sidebar.inboxRequested()
             onQuestionsRequested: sidebar.questionsRequested()
             onPlanRequested: sidebar.planRequested()
+            onRoutinesRequested: sidebar.routinesRequested()
         }
         AgentList {
             id: agents

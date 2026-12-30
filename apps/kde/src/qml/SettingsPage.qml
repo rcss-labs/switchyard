@@ -11,6 +11,7 @@ Item {
         { id: "sources", label: "Sources", icon: "mail-folder-inbox", pane: sourcesPane },
         { id: "agents", label: "Repositories", icon: "vcs-branch", pane: agentsPane },
         { id: "credentials", label: "Credentials", icon: "lock", pane: credentialsPane },
+        { id: "connections", label: "Connections", icon: "network-connect", pane: connectionsPane },
         { id: "hosts", label: "Hosts", icon: "network-server", pane: hostsPane },
         { id: "finish", label: "Finishing work", icon: "dialog-ok-apply", pane: finishPane },
         { id: "templates", label: "Templates", icon: "document-new-from-template", pane: templatesPane },
@@ -21,7 +22,8 @@ Item {
     // A property of its own: showing Disk makes the copies report a change, which must not come back into `current`.
     readonly property bool disk: app.copies.supported
     readonly property bool telemetry: app.telemetry.supported
-    readonly property int current: Math.max(0, sections.findIndex(s => s.id === section && (s.id !== "disk" || disk) && (s.id !== "telemetry" || telemetry)))
+    readonly property bool connections: app.connections.supported
+    readonly property int current: Math.max(0, sections.findIndex(s => s.id === section && (s.id !== "disk" || disk) && (s.id !== "telemetry" || telemetry) && (s.id !== "connections" || connections)))
 
     Rectangle { anchors.fill: parent; color: Look.page }
     ConnectorForm {}
@@ -59,7 +61,7 @@ Item {
                             required property var modelData
                             required property int index
                             objectName: "settingsTab-" + modelData.id
-                            visible: (modelData.id !== "disk" || page.disk) && (modelData.id !== "telemetry" || page.telemetry)
+                            visible: (modelData.id !== "disk" || page.disk) && (modelData.id !== "telemetry" || page.telemetry) && (modelData.id !== "connections" || page.connections)
                             text: modelData.label
                             icon.name: modelData.icon
                             on: page.current === index
@@ -80,6 +82,7 @@ Item {
             SourcesPane { id: sourcesPane }
             AgentsPane { id: agentsPane }
             CredentialsPane { id: credentialsPane }
+            ConnectionsPane { id: connectionsPane }
             HostsPane { id: hostsPane }
             FinishPane { id: finishPane }
             TemplatesPane { id: templatesPane }

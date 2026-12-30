@@ -52,7 +52,7 @@ enum class NoteKind { Plan, Decision, Summary };
 enum class RuleScope { Global, Repo, Folder };
 enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, UpdateAvailable, WaitingOnYou, ConnectorRefused,
                         PullRequestChecks, PullRequestReview, PullRequestReady, PullRequestMerged, AgentInCircles, AgentsSameFile, LimitNear, LimitReached, LimitContinued, LimitWaits, AgentOpened, ServerNeedsYou,
-                        MeetingSoon, HoldSummary };
+                        MeetingSoon, HoldSummary, RoutineProposed };
 enum class UpdatePhase { Idle, Checking, Downloading, Installing };
 
 SY_WIRE_ENUM(SourceKind, "jira", "github", "slack", "yumdrake", "aws")
@@ -67,7 +67,7 @@ SY_WIRE_ENUM(NoticeKind, "agent_finished", "agent_failed", "credential_unavailab
              "update_available", "waiting_on_you", "connector_refused",
              "pull_request_checks", "pull_request_review", "pull_request_ready", "pull_request_merged",
              "agent_in_circles", "agents_same_file", "limit_near", "limit_reached", "limit_continued", "limit_waits",
-             "agent_opened", "server_needs_you", "meeting_soon", "hold_summary")
+             "agent_opened", "server_needs_you", "meeting_soon", "hold_summary", "routine_proposed")
 SY_WIRE_ENUM(UpdatePhase, "idle", "checking", "downloading", "installing")
 SY_WIRE_ENUM(SuggestConfidence, "high", "medium", "low", "none")
 
@@ -258,6 +258,12 @@ struct OpenedBy {
     QString agent, host;
 };
 
+/// The routine that started an agent, and its run (Session.routine).
+struct SessionRoutine {
+    QString id, name, runId;
+    bool operator==(const SessionRoutine &) const = default;
+};
+
 struct Session {
     QString id, name, sourceItemId;
     AgentKind agent = AgentKind::Claude;
@@ -278,6 +284,7 @@ struct Session {
     std::optional<Question> question;  // what the agent asks; none from a Core that does not say
     QStringList otherAgents;          // other running agents that already had this agent's folder; information only
     std::optional<OpenedBy> openedBy;  // none from a Core that does not say
+    std::optional<SessionRoutine> routine;
     QDateTime copyRemovedAt; ///< its copy of the code was freed
     bool pinned = false;              // pinned by the owner (sessions.pin)
     std::optional<RunProgress> progress; // none from a Core without the capability
@@ -653,7 +660,7 @@ inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged, CollisionsChanged, LimitsChanged, PlanChanged, TunnelsChanged, LogChanged, LogFilterChanged, TerminalType, CopiesChanged, BranchesChanged, RunningChanged, ToolboxChanged, BundleChanged, ServersChanged, CalendarChanged, HoldChanged };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged, CollisionsChanged, LimitsChanged, PlanChanged, TunnelsChanged, LogChanged, LogFilterChanged, TerminalType, CopiesChanged, BranchesChanged, RunningChanged, ToolboxChanged, BundleChanged, ServersChanged, CalendarChanged, HoldChanged, SavedServersChanged, RoutinesChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged

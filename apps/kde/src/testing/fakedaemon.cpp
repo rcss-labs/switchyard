@@ -315,6 +315,7 @@ void FakeDaemon::install()
     installCopies();
     installInsight();
     installServers();
+    installRoutines();
     installKinds();
     installCalendar();
     installSwitch();

@@ -73,6 +73,17 @@ import FakeCoreKit
         }
     }
 
+    /// With a proposal, a change and their runs open.
+    @Test func theRoutinesPageFitsTheSmallestWindow() async throws {
+        try await withModel(prepare: { $0.enableRoutines() }) { model in
+            let store = model.store
+            for _ in 0..<100 where store.routines.list.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+            store.route = .routines
+            for routine in store.routines.list { store.routines.showRuns(routine.id, true) }
+            #expect(try await height(of: model) == Self.smallest.height)
+        }
+    }
+
     /// The bar, the card and the line of a limit stand above the terminal area together.
     @Test func anAgentWithEveryNoticeFitsTheSmallestWindow() async throws {
         try await withModel(prepare: { $0.enableWatch() }) { model in

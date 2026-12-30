@@ -66,6 +66,7 @@ public enum Capabilities {
     public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach", attachments = "attachments"
     public static let circles = "circles", collisions = "collisions", limits = "limits", copies = "copies"
     public static let plan = "plan"
+    public static let savedServers = "saved_servers", routines = "routines"
     public static let engineSwitch = "engine_switch"
     public static let awsInbox = "aws_inbox"
     public static let timeline = "timeline", tunnels = "tunnels", logs = "logs"
@@ -135,6 +136,7 @@ public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     /// An agent opened another one.
     case agentOpened = "agent_opened"
     case serverNeedsYou = "server_needs_you"
+    case routineProposed = "routine_proposed"
     case limitNear = "limit_near", limitReached = "limit_reached", limitContinued = "limit_continued", limitWaits = "limit_waits"
     // Calendar and held notifications
     case meetingSoon = "meeting_soon", holdSummary = "hold_summary"
@@ -306,6 +308,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var switching: Switching?
     /// Switching at a limit for this agent; nil while the agent follows Settings.
     public var onLimit: OnLimit?
+    /// The routine that started it.
+    public var routine: SessionRoutine?
 
     /// The session without what changes with every event of the agent.
     var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; s.progress = nil; return s }
@@ -347,7 +351,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
         case otherAgents = "other_agents", openedBy = "opened_by", question, pinned, progress, pullNeedsYou = "pull_needs_you"
         case circles, circlesQuiet = "circles_quiet", limitStop = "limit_stop", copyRemovedAt = "copy_removed_at", files, running, account
-        case engines, switching, onLimit = "on_limit"
+        case engines, switching, onLimit = "on_limit", routine
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -384,6 +388,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         if !engines.isEmpty { try c.encode(engines, forKey: .engines) }
         try c.encodeIfPresent(switching, forKey: .switching)
         try c.encodeIfPresent(onLimit, forKey: .onLimit)
+        try c.encodeIfPresent(routine, forKey: .routine)
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -427,6 +432,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         engines = (try? c.decodeIfPresent([Lossy<EngineTab>].self, forKey: .engines))?.compactMap(\.value) ?? []
         switching = (try? c.decodeIfPresent(Switching.self, forKey: .switching)) ?? nil
         onLimit = (try? c.decodeIfPresent(OnLimit.self, forKey: .onLimit)) ?? nil
+        routine = (try? c.decodeIfPresent(SessionRoutine.self, forKey: .routine)) ?? nil
     }
 }
 
@@ -900,6 +906,8 @@ public enum Event: Codable, Sendable, Equatable {
     case planChanged
     case tunnelsChanged
     case serversChanged(sessionId: String)
+    case savedServersChanged
+    case routinesChanged
     case logChanged(file: LogFile)
     case logFilterChanged(id: String, filter: LogFilter)
     case copiesChanged(Copies)
@@ -946,6 +954,8 @@ public enum Event: Codable, Sendable, Equatable {
         case "collisions_changed": self = .collisionsChanged
         case "plan_changed": self = .planChanged
         case "tunnels_changed": self = .tunnelsChanged
+        case "saved_servers_changed": self = .savedServersChanged
+        case "routines_changed": self = .routinesChanged
         case "servers_changed": self = .serversChanged(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
         case "log_changed": self = .logChanged(file: try c.decode(LogData.self, forKey: .data).file)
         case "log_filter_changed":
@@ -996,6 +1006,8 @@ public enum Event: Codable, Sendable, Equatable {
         case .collisionsChanged: try c.encode("collisions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .planChanged: try c.encode("plan_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .tunnelsChanged: try c.encode("tunnels_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .savedServersChanged: try c.encode("saved_servers_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .routinesChanged: try c.encode("routines_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .serversChanged(let id): try c.encode("servers_changed", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .logChanged(let file): try c.encode("log_changed", forKey: .type); try c.encode(LogData(file: file), forKey: .data)
         case .logFilterChanged(let id, let filter): try c.encode("log_filter_changed", forKey: .type); try c.encode(LogFilterData(id: id, filter: filter), forKey: .data)

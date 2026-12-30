@@ -97,6 +97,7 @@ public final class FakeCoreState: @unchecked Sendable {
     var instruments = FakeInstruments()
     public let reach = FakeReach()
     public let servers = FakeServers()
+    public let routines = FakeRoutines()
     public var copies = Copies([])
     /// The params of the calls that change something, as "free a,b", "restore a", "build_names project a,b".
     public var copyCalls: [String] = []
@@ -424,6 +425,8 @@ public final class FakeCoreState: @unchecked Sendable {
             if planEnabled { capabilities.append(.string(Capabilities.plan)) }
             capabilities += reach.lock.withLock { reach.offered.sorted() }.map(JSONValue.string)
             if servers.lock.withLock({ servers.offered }) { capabilities.append(.string(Capabilities.servers)) }
+            if servers.lock.withLock({ servers.savedOffered }) { capabilities.append(.string(Capabilities.savedServers)) }
+            if routines.offered { capabilities.append(.string(Capabilities.routines)) }
             if collisionsEnabled { capabilities.append(.string(Capabilities.collisions)) }
             if circlesEnabled { capabilities.append(.string(Capabilities.circles)) }
             if attachmentsEnabled { capabilities.append(.string(Capabilities.attachments)) }
@@ -692,6 +695,10 @@ public final class FakeCoreState: @unchecked Sendable {
             return try enc(UsageSummary(total: total, bySession: by, unpricedModels: unpricedModels))
         case let m where ["timeline.", "tunnels.", "logs."].contains(where: m.hasPrefix):
             return try reach.handle(m, params)
+        case let m where m.hasPrefix("saved_servers."):
+            return try servers.handleSaved(m, params)
+        case let m where m.hasPrefix("routines."):
+            return try routines.handle(m, params)
         case let m where m.hasPrefix("servers."):
             return try servers.handle(m, params, session: try find(try str("session_id")))
         default: throw RPCFailure(-32601, "method not found: \(method)")
