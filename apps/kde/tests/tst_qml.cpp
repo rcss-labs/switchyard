@@ -4081,6 +4081,81 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void theYumdrakeCardChoosesWhoseFailures()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "yumdrakeWhose-mine"));
+        const auto checked = [&](const char *name) { return s.itemNamed(name)->property("checked").toBool(); };
+        QVERIFY(checked("yumdrakeWhose-mine") && !checked("yumdrakeWhose-all"));
+        QCOMPARE(::textOf(s, "yumdrakeWhose-mine"), QString("Only my failures"));
+        QCOMPARE(::textOf(s, "yumdrakeWhose-all"), QString("Failures from all users"));
+        QMetaObject::invokeMethod(s.itemNamed("yumdrakeWhose-all"), "clicked");
+        QTRY_VERIFY(shown(s, "sourcesSave"));
+        const auto before = s.daemon.settings.toJson();
+        QMetaObject::invokeMethod(s.itemNamed("sourcesSave"), "clicked");
+        QTRY_COMPARE(s.server.countOf("settings.save"), 1);
+        const auto sent = paramsOf(s, "settings.save").value("settings").toObject();
+        QCOMPARE(connectors::changes(sent, before).keys(), QStringList{"yumdrake_everyone"});
+        QCOMPARE(sent.value("yumdrake_everyone"), QJsonValue(true));
+        QTRY_VERIFY(!shown(s, "sourcesSave"));
+        // Refused: the reason is said and nothing is stored; thrown away, the stored choice is back.
+        s.server.setHandler("settings.save", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "the store is busy"); });
+        QMetaObject::invokeMethod(s.itemNamed("yumdrakeWhose-mine"), "clicked");
+        QTRY_VERIFY(shown(s, "sourcesSave"));
+        QMetaObject::invokeMethod(s.itemNamed("sourcesSave"), "clicked");
+        QTRY_VERIFY(::textOf(s, "sourcesSaveState").contains("the store is busy"));
+        QMetaObject::invokeMethod(s.itemNamed("sourcesDiscard"), "clicked");
+        QTRY_VERIFY(checked("yumdrakeWhose-all"));
+        // Off while the source is off.
+        QVERIFY(s.itemNamed("yumdrakeWhose-all")->isEnabled());
+        auto *toggle = s.itemNamed("sourceSwitch-yumdrake");
+        QMetaObject::invokeMethod(toggle, "toggle");
+        QMetaObject::invokeMethod(toggle, "toggled");
+        QTRY_VERIFY(!s.itemNamed("yumdrakeWhose-all")->isEnabled());
+        QVERIFY(!s.itemNamed("yumdrakeWhose-mine")->isEnabled());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // An older Core has no such setting: no choice is shown, and saving something else sends none.
+    void aCoreWithoutTheChoiceOfFailuresIsNotAskedOne()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        s.daemon.settings.yumdrakeEveryone.reset();
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "sourceSwitch-yumdrake"));
+        QVERIFY(!shown(s, "yumdrakeWhose-mine") && !shown(s, "yumdrakeWhose-all"));
+        s.itemNamed("slackTriggerEmoji")->setProperty("text", "eyes");
+        QTRY_VERIFY(shown(s, "sourcesSave"));
+        QMetaObject::invokeMethod(s.itemNamed("sourcesSave"), "clicked");
+        QTRY_COMPARE(s.server.countOf("settings.save"), 1);
+        QVERIFY(!paramsOf(s, "settings.save").value("settings").toObject().contains("yumdrake_everyone"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theEmptyInboxDoesNotSayYoursWhenEverybodysRunsAreShown()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        s.daemon.settings.yumdrakeEveryone = true;
+        s.daemon.inbox.clear();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        const auto words = [&] {
+            QStringList texts;
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible()) texts << item->property("text").toString();
+            return texts.join('\n');
+        };
+        QTRY_VERIFY(words().contains("failed Yumdrake runs"));
+        QVERIFY2(!words().contains("your failed"), qPrintable(words()));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void aYumdrakeRunIsShownByItsNumberWithOnlyItsLink()
     {
         Harness s;

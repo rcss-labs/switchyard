@@ -363,6 +363,20 @@ private slots:
         QVERIFY(!older.toJson().contains("yumdrake_url"));
     }
 
+    void whoseYumdrakeFailuresIsSentOnlyToACoreThatHasTheChoice()
+    {
+        auto stored = Settings::fromJson(obj(R"({"yumdrake_everyone":true,"yumdrake_everyone_since":"2026-12-30T08:00:00Z"})"));
+        QCOMPARE(stored.yumdrakeEveryone, std::optional<bool>(true));
+        stored.yumdrakeEveryone = false;
+        QCOMPARE(stored.toJson().value("yumdrake_everyone"), QJsonValue(false));
+        // The moment is Core's own: passed through as it came.
+        QCOMPARE(stored.toJson().value("yumdrake_everyone_since").toString(), QString("2026-12-30T08:00:00Z"));
+        const auto older = Settings::fromJson(obj(R"({})"));
+        QVERIFY(!older.yumdrakeEveryone);
+        QVERIFY(!older.toJson().contains("yumdrake_everyone"));
+        QVERIFY(!older.toJson().contains("yumdrake_everyone_since"));
+    }
+
     void aYumdrakeItemAndTheNoticeOfAnOpenedAgentAreRead()
     {
         const auto item = SourceItem::fromJson(obj(R"({"id":"i","source":"yumdrake","external_id":"yum.example.com/2/4812"})"));

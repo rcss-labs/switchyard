@@ -45,6 +45,8 @@ Item {
     property string actionError: ""
     /// A Core from before Yumdrake is not told about it.
     readonly property bool yumdrake: app.connectors.yumdrake
+    // The failed runs are the owner's own, unless they asked for everybody's.
+    readonly property string whose: app.settings.yumdrake_everyone === true ? "" : "your "
     // A filter kept from a newer Core would leave the list empty with no button to lift it.
     readonly property bool filterGone: !yumdrake && sourceFilter === "yumdrake" && (app.connectors.cards["github"] || {}).loaded === true
     onFilterGoneChanged: if (filterGone) sourceFilter = ""
@@ -417,12 +419,12 @@ Item {
                     : (app.inbox.searchText !== "" || page.sourceFilter !== "" || page.unseenOnly) ? "Nothing matches these filters"
                     : "The inbox is empty"
                 text: page.aws
-                    ? (page.noSources ? "Enable Jira, GitHub, Slack, Yumdrake or AWS in Settings to see assigned tickets, review requests, marked Slack messages, your failed runs, alarms and unusual costs here."
-                                      : "New Jira tickets, GitHub review requests, marked Slack messages, your failed Yumdrake runs and AWS alarms and unusual costs show up here. Nothing starts until you send an item to an agent.")
+                    ? (page.noSources ? "Enable Jira, GitHub, Slack, Yumdrake or AWS in Settings to see assigned tickets, review requests, marked Slack messages, " + page.whose + "failed runs, alarms and unusual costs here."
+                                      : "New Jira tickets, GitHub review requests, marked Slack messages, " + page.whose + "failed Yumdrake runs and AWS alarms and unusual costs show up here. Nothing starts until you send an item to an agent.")
                     : page.noSources
-                    ? (page.yumdrake ? "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here."
+                    ? (page.yumdrake ? "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and " + page.whose + "failed runs here."
                                      : "Enable Jira, GitHub or Slack in Settings to see assigned tickets, review requests and marked Slack messages here.")
-                    : (page.yumdrake ? "New Jira tickets, GitHub review requests, marked Slack messages and your failed Yumdrake runs show up here. Nothing starts until you send an item to an agent."
+                    : (page.yumdrake ? "New Jira tickets, GitHub review requests, marked Slack messages and " + page.whose + "failed Yumdrake runs show up here. Nothing starts until you send an item to an agent."
                                      : "New Jira tickets, GitHub review requests and marked Slack messages show up here. Nothing starts until you send an item to an agent.")
                 ActionButton {
                     text: page.noSources ? "Open Sources settings" : "Refresh now"

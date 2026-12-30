@@ -180,6 +180,9 @@ pub struct AppState {
     /// and serde fills in its default, so only the raw answer can tell. Without it no screen offers the
     /// switch.
     pub remote_control_known: bool,
+    /// Core's answer to `settings.get` had the field `yumdrake_everyone`. An older Core has no such
+    /// setting, and serde fills in its default. Without it no screen offers the choice of whose failed runs.
+    pub yumdrake_everyone_known: bool,
     pub repos: Vec<RepoConfig>,
     pub credentials: Vec<Credential>,
     pub connectors: Connectors,
@@ -329,6 +332,7 @@ impl Default for AppState {
             history_days: 30,
             history_with_before: Remote::NotAsked,
             remote_control_known: false,
+            yumdrake_everyone_known: false,
             machine: Remote::NotAsked,
             machine_period: MachinePeriod::Hour,
             tool_files: Remote::NotAsked,

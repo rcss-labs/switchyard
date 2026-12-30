@@ -1052,6 +1052,7 @@ impl Engine {
         // Only what this call gave is written: the rest may have been saved anew meanwhile.
         let site = given_site.is_some().then_some(site);
         self.new_generation(name);
+        let user = self.yumdrake_user();
         let saved = self.save_login(name, given, site, given_email).await;
         if saved.is_ok() {
             let now = self.now();
@@ -1067,6 +1068,11 @@ impl Engine {
                     _ => YUMDRAKE,
                 };
                 self.forget_yumdrake(&[other]);
+            }
+            let another =
+                user.is_some_and(|user| self.yumdrake_user().is_some_and(|now| now != user));
+            if yumdrake && (moved || another) {
+                self.yumdrake_everyone_anew()?;
             }
         }
         // Again: an answer that was asked for while the login was being saved is dropped too.
@@ -1130,6 +1136,16 @@ impl Engine {
             }
         }
         saved
+    }
+
+    /// With another login everybody's failures count from now, or those of days would come at once.
+    fn yumdrake_everyone_anew(&self) -> Result<(), RpcError> {
+        let now = self.now();
+        self.change_settings(|settings| {
+            if let Some(since) = &mut settings.yumdrake_everyone_since {
+                *since = now;
+            }
+        })
     }
 
     fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<(), RpcError> {

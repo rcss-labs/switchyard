@@ -69,10 +69,10 @@ pub fn render_yumdrake(
     );
     match run {
         Some(run) => text.push_str(&run_text(run)),
-        // Made by the source from numbers, versions and fixed words.
+        // Only the number: the item's own words can name the person who started the run.
         None => {
-            let subtitle = item.detail.as_ref().and_then(|d| d.subtitle.as_deref());
-            text.extend(subtitle.map(|s| format!("{}\n", single_line(s))));
+            let number = parse_external_id(&item.external_id).map(|(_, _, number)| number);
+            text.extend(number.map(|number| format!("Run: {number}\n")));
         }
     }
     out.push_str(&fenced(text.trim_end()));
@@ -538,5 +538,18 @@ mod tests {
             !brief.contains("service-50") && !brief.contains("step-50"),
             "{brief}"
         );
+    }
+
+    #[test]
+    fn a_brief_without_the_run_does_not_name_who_started_it() {
+        let mut item = item("deploy, qa", "");
+        item.external_id = "yum.example.com/2/12".into();
+        item.detail = Some(switchyard_proto::model::ItemDetail {
+            subtitle: Some("Run 12 \u{b7} started by Bo Example".into()),
+            ..Default::default()
+        });
+        let brief = render_yumdrake(&item, None, Err(&HandoffGap::Off));
+        assert!(brief.contains("Run: 12\n"), "{brief}");
+        assert!(!brief.contains("Bo Example"), "{brief}");
     }
 }

@@ -991,7 +991,7 @@ impl InboxView {
                 column.append(&words);
             }
             _ => {
-                let text = preview(&item.body);
+                let text = started_by(item).unwrap_or_else(|| preview(&item.body));
                 if !text.is_empty() {
                     let words = one_line(&text);
                     words.add_css_class("caption");
@@ -1028,4 +1028,13 @@ impl InboxView {
         row.update_property(&[gtk::accessible::Property::Label(&item.title)]);
         row
     }
+}
+
+/// Who started a run of somebody else: its second chip. None for the owner's own and other sources.
+fn started_by(item: &switchyard_proto::SourceItem) -> Option<String> {
+    let chips = &item.detail.as_ref()?.chips;
+    let name = chips
+        .get(1)
+        .filter(|_| item.source == SourceKind::Yumdrake)?;
+    Some(name.text.clone())
 }

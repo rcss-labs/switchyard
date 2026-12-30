@@ -1,6 +1,6 @@
 # Yumdrake
 
-With Yumdrake connected, your own failed runs are in the Inbox, and agents can ask Yumdrake what happened in a deploy and act on it as far as their token allows.
+With Yumdrake connected, your own failed runs are in the Inbox, or those of everybody if you choose so, and agents can ask Yumdrake what happened in a deploy and act on it as far as their token allows.
 
 You make up to two tokens, both in Yumdrake's web application, and give them to **Settings, Sources, Yumdrake**.
 
