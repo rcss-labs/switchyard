@@ -27,7 +27,7 @@ const SPRINT: &str = "com.pyxis.greenhopper.jira:gh-sprint";
 
 pub struct JiraSource {
     client: Arc<dyn HttpClient>,
-    base_url: String,
+    pub(crate) base_url: String,
     email: String,
     token: Token,
     jql: String,
@@ -165,8 +165,7 @@ impl Source for JiraSource {
             "status" => {
                 let transition = wanted()?;
                 self.still_in(key, &item.status).await?;
-                let body = json!({"transition": {"id": transition}});
-                self.write(Method::Post, key, "transitions", &body).await
+                self.move_ticket(key, transition).await
             }
             "assign" => {
                 let account = match wanted()? {
@@ -281,7 +280,7 @@ impl JiraSource {
         }
     }
 
-    async fn get(&self, url: &str) -> Result<Value, IntakeError> {
+    pub(crate) async fn get(&self, url: &str) -> Result<Value, IntakeError> {
         let request = HttpRequest::get(url)
             .header("Authorization", self.auth_header())
             .header("Accept", "application/json");
@@ -290,7 +289,7 @@ impl JiraSource {
             .parse_json(SERVICE)
     }
 
-    async fn write(
+    pub(crate) async fn write(
         &self,
         method: Method,
         key: &str,
@@ -357,25 +356,16 @@ impl JiraSource {
             ..Default::default()
         };
 
-        let listed = self
-            .get(&format!(
-                "{base}/rest/api/3/issue/{key}/transitions?expand=transitions.fields"
-            ))
+        let moves: Vec<ActionOption> = self
+            .moves(key)
             .await
-            .unwrap_or_default();
-        let moves: Vec<ActionOption> = listed["transitions"]
-            .as_array()
+            .unwrap_or_default()
             .into_iter()
-            .flatten()
-            .filter(|t| t["isAvailable"] != false)
-            .filter_map(|t| {
-                let mut fields = t["fields"].as_object().into_iter().flatten();
-                let asks =
-                    fields.any(|(_, f)| f["required"] == true && f["hasDefaultValue"] != true);
-                Some(ActionOption {
-                    url: asks.then(|| format!("{base}/browse/{key}")),
-                    ..option(t["id"].as_str()?, t["name"].as_str()?)
-                })
+            .map(|found| ActionOption {
+                url: found
+                    .asks_for_fields
+                    .then(|| format!("{base}/browse/{key}")),
+                ..option(&found.id, &found.name)
             })
             .collect();
 
@@ -652,7 +642,7 @@ impl JiraSource {
 }
 
 /// Jira timestamps look like `2024-05-01T10:00:00.000+0200`.
-fn parse_jira_time(text: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_jira_time(text: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.3f%z")
         .or_else(|_| DateTime::parse_from_rfc3339(text))
         .ok()
@@ -660,7 +650,7 @@ fn parse_jira_time(text: &str) -> Option<DateTime<Utc>> {
 }
 
 /// `PROJ-123`: guards the URL path against injected segments.
-fn is_issue_key(key: &str) -> bool {
+pub(crate) fn is_issue_key(key: &str) -> bool {
     let Some((project, number)) = key.rsplit_once('-') else {
         return false;
     };
@@ -687,14 +677,14 @@ fn is_below(url: &str, base: &str) -> bool {
         .is_some_and(|(start, rest)| start.eq_ignore_ascii_case(base) && rest.starts_with('/'))
 }
 
-fn type_label(fields: &Value) -> String {
+pub(crate) fn type_label(fields: &Value) -> String {
     fields["issuetype"]["name"]
         .as_str()
         .unwrap_or("Issue")
         .to_string()
 }
 
-fn status_chip(status: &Value) -> Option<ItemChip> {
+pub(crate) fn status_chip(status: &Value) -> Option<ItemChip> {
     let tone = match status["statusCategory"]["key"].as_str() {
         Some("indeterminate") => Tone::Info,
         Some("done") => Tone::Good,
