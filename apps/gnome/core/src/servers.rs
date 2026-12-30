@@ -315,6 +315,28 @@ pub fn accept_question(
     (format!("Accept the new {what}?"), body, prints.collect())
 }
 
+pub const SAVED_INTRO: &str = "Servers and databases that routines can be given. A password stays \
+     until the connection is deleted or its password is forgotten.";
+pub const SAVED_NONE: &str = "No connections";
+pub const SAVED_NONE_HELP: &str = "Add a server or a database, and choose it in a routine.";
+
+/// The question before a saved connection goes: it names the routines that use it.
+pub fn saved_remove_question(server: &Server, used_by: &[String]) -> String {
+    let mut words = remove_question(server);
+    if !used_by.is_empty() {
+        let what = if used_by.len() == 1 {
+            "routine"
+        } else {
+            "routines"
+        };
+        words.push_str(&format!(
+            " Used by the {what} {}: the next run needs you.",
+            used_by.join(", ")
+        ));
+    }
+    words
+}
+
 /// "Remove db1? Its password is deleted."
 pub fn remove_question(server: &Server) -> String {
     let name = crate::copies::visible(&server.name);

@@ -104,6 +104,10 @@ mod questions_page;
 mod questions_page_tests;
 mod quit;
 mod ready_card;
+mod routine_form;
+mod routines_page;
+#[cfg(test)]
+mod routines_tests;
 mod running_card;
 mod runterm;
 mod search_page;
@@ -384,6 +388,19 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
 
     // Notification clicks.
     app.add_action(&win.answer_action());
+    let open = gio::SimpleAction::new("open-routine", Some(glib::VariantTy::STRING));
+    let weak = w.clone();
+    open.connect_activate(move |_, parameter| {
+        let Some(name) = parameter.and_then(|p| p.get::<String>()) else {
+            return;
+        };
+        if let Some(win) = weak.upgrade() {
+            win.notice_clicked();
+            win.command(UiCommand::OpenRoutine(name));
+            win.window.present();
+        }
+    });
+    app.add_action(&open);
     let open = gio::SimpleAction::new("ask-agent", Some(glib::VariantTy::STRING));
     let weak = w.clone();
     open.connect_activate(move |_, parameter| {
