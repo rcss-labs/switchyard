@@ -30,7 +30,9 @@ bool unseen(char32_t c)
     if (c == U'\n' || c == U'\t') return false;
     const QChar::Category kind = QChar::category(c);
     return kind == QChar::Other_Control || kind == QChar::Other_Format || kind == QChar::Separator_Line || kind == QChar::Separator_Paragraph
-           || (c >= 0xE0000 && c <= 0xE007F) || (c >= 0xE0100 && c <= 0xE01EF) || (c >= 0xFFF9 && c <= 0xFFFB);
+           || (c >= 0xE0000 && c <= 0xE007F) || (c >= 0xE0100 && c <= 0xE01EF) || (c >= 0xFFF9 && c <= 0xFFFB)
+           // Blank "letters" and marks that draw nothing. U+FE0F stays: it only gives an emoji its form.
+           || c == 0x3164 || c == 0x115F || c == 0x1160 || c == 0xFFA0 || c == 0x034F || (c >= 0xFE00 && c <= 0xFE0E);
 }
 QString revealed(const QString &text)
 {

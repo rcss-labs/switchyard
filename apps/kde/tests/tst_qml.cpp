@@ -723,6 +723,38 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // The wait of "Approve" and "Reject" covers what is on screen, not only which proposal it is.
+    void theAnswerToAProposalWaitsAgainWhenWhatIsShownChanges()
+    {
+        Harness s(true, false);
+        s.daemon.seedRoutines();
+        s.server.setHandler("saved_servers.list", [](const QJsonObject &) { return FakeReply::error(-32000, "The book is broken."); });
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "routinesRow"));
+        click(s, "routinesRow");
+        const auto enabled = [&s](const char *name) { return s.itemNamed(name) && s.itemNamed(name)->isEnabled(); };
+        QTRY_VERIFY(enabled("routineReject-r1"));
+        s.settle(1300);
+        QVERIFY(!enabled("routineApprove-r1"));
+        // The names arrive: they have not been read yet.
+        s.server.setHandler("saved_servers.list", [&s](const QJsonObject &) { return FakeReply::ok(s.daemon.serverLists.value("saved")); });
+        QVERIFY(press(s, "routineRetry-r1"));
+        QTRY_VERIFY(!shown(s, "routineWhy-r1"));
+        QVERIFY(!enabled("routineApprove-r1"));
+        QVERIFY(!enabled("routineReject-r1"));
+        QTRY_VERIFY(enabled("routineApprove-r1"));
+        QTRY_VERIFY(enabled("routineApprove-r2"));
+        // The routine above goes: the buttons of the one below are somewhere else now.
+        s.daemon.routineList.removeAt(0);
+        s.daemon.routinesChanged();
+        QTRY_VERIFY(!s.itemNamed("routine_r1") || !s.itemNamed("routine_r1")->isVisible());
+        QTRY_VERIFY(!enabled("routineApprove-r2"));
+        QVERIFY(!enabled("routineReject-r2"));
+        QTRY_VERIFY(enabled("routineApprove-r2"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void everyQmlFileCompiles()
     {
         QQmlEngine engine;

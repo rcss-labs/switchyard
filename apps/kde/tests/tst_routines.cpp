@@ -233,7 +233,7 @@ private slots:
     void whatCannotBeSeenIsShownInAProposal()
     {
         const auto hidden = [] {
-            const char32_t points[] = {U'o', U'k', 0xE0041, 0xE007F, 0x200B, 0x2028, 0x00AD, 0xE0100, U'\n', 0x1F600};
+            const char32_t points[] = {U'o', U'k', 0xE0041, 0xE007F, 0x200B, 0x2028, 0x00AD, 0xE0100, 0x3164, 0x115F, 0x1160, 0xFFA0, 0x034F, 0xFE00, 0xFE0E, U'\n', 0x1F600, 0xFE0F};
             return QString::fromUcs4(points, std::size(points));
         };
         Env e([&](FakeDaemon &d) {
@@ -244,11 +244,11 @@ private slots:
             second.insert("proposal", proposal);
             d.routineList.replace(1, second);
         });
-        const char32_t face = 0x1F600;
+        const char32_t face[] = {0x1F600, 0xFE0F}; // the emoji form stays
         for (const QVariant &line : e.row("r2").value("proposal").toMap().value("rows").toList())
             if (line.toMap().value("label") == "Prompt")
                 QCOMPARE(line.toMap().value("after").toString(),
-                         QString("ok\\u{e0041}\\u{e007f}\\u{200b}\\u{2028}\\u{ad}\\u{e0100}\n") + QString::fromUcs4(&face, 1));
+                         QString("ok\\u{e0041}\\u{e007f}\\u{200b}\\u{2028}\\u{ad}\\u{e0100}\\u{3164}\\u{115f}\\u{1160}\\u{ffa0}\\u{34f}\\u{fe00}\\u{fe0e}\n") + QString::fromUcs4(face, 2));
     }
 
     void savedConnectionsThatCannotBeReadSayWhyNothingCanBeApproved()
