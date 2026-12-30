@@ -34,7 +34,7 @@ Drop a ticket on **Send to Agent**, or use **Send to Agent** in the ticket's men
 1. **An agent is there already.** If an agent of this ticket is not finished and has not failed (one in review counts), from a board or from the Inbox, it opens. Nothing else happens.
 2. **The repository.** A link in the ticket, or a suggestion that is sure, names it. Otherwise the card asks: **Choose repository**. Jira is not changed before this is settled.
 3. **In Progress.** The ticket is moved.
-4. **The agent** starts in a new worktree of the repository, with the ticket, its description and newest comments as its brief. All of that is marked as text from outside. When an earlier agent of the ticket still has its branch or worktree, the new one gets the next free name (`-2`, `-3` and so on).
+4. **The agent** starts in a new worktree of the repository, with the ticket, its description and newest comments as its brief. The ticket is read just before; when it cannot be read, no agent is started and the card says why. All of that is marked as text from outside. When an earlier agent of the ticket still has its branch or worktree, the new one gets the next free name (`-2`, `-3` and so on).
 
 Once the agent has started, the ticket stands in its real column with a mark that opens the agent. It is not put into your Inbox, unless the Inbox's own search returns it.
 
@@ -60,6 +60,8 @@ Each chosen board has this setting.
 | Choose repository | Pick the repository and, if you like, the branch to start from. |
 | A reason of the agent's start | The same reasons as for any new agent, such as a base branch that is not there. Put it right, then **Retry**. For another repository, **Remove** and send again. |
 | Switchyard stopped ... Press Retry. | Switchyard was stopped while the ticket was on its way. **Retry**. |
+
+A ticket sent from a board that you have since unticked shows in **Send to Agent** of the first chosen board; with no board chosen it shows again once you choose one.
 
 A board that cannot be read keeps the last picture and says why above the columns.
 

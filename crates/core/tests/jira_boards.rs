@@ -54,6 +54,10 @@ struct Jira {
     hold: AtomicBool,
     /// What the calls about boards are answered with; 0 is success.
     board_status: AtomicUsize,
+    /// The whole read of one ticket is answered with an error while this is set.
+    unreadable: AtomicBool,
+    /// The calls about boards wait while this is set.
+    hold_boards: AtomicBool,
     /// Two moves into progress, neither called "In Progress".
     two_ways: AtomicBool,
 }
@@ -90,6 +94,9 @@ impl HttpClient for Jira {
         let url = request.url.as_str();
         let path = url.split('?').next().unwrap();
         if path.contains("/rest/agile/") || path.contains("/rest/software/") {
+            while self.hold_boards.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
             let failing = self.board_status.load(Ordering::SeqCst) as u16;
             if failing != 0 {
                 return Ok(HttpResponse::json(failing, &json!({})));
@@ -172,6 +179,9 @@ impl HttpClient for Jira {
                     &json!({"errorMessages": [format!("No, {TOKEN}")]}),
                 ),
             });
+        }
+        if url.contains("fields=*all") && self.unreadable.load(Ordering::SeqCst) {
+            return Ok(HttpResponse::json(502, &json!({})));
         }
         ok(self.issue(key))
     }
@@ -831,4 +841,198 @@ async fn an_agent_sent_from_a_board_is_found_by_its_ticket() {
     assert_eq!(ids, [id.as_str()], "{found}");
     let title = entries[0]["title"].as_str().unwrap();
     assert!(title.contains("FIX-1"), "{title}");
+}
+
+/// A stand-in for Claude Code at a path the owner chose, which can go away and come back.
+fn program(b: &Boards, there: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = b.rig.root.join("tools/claude");
+    let mut settings = b.store.get_settings().unwrap().unwrap();
+    settings.claude_path = path.display().to_string();
+    b.store.put_settings(&settings).unwrap();
+    if !there {
+        return;
+    }
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "#!/bin/sh\nsleep 1\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Sends FIX-1 so that the start fails after its worktree was made.
+async fn failed_late(b: &mut Boards) -> BoardSend {
+    program(b, false);
+    b.send("FIX-1").await;
+    let after = b.settled("FIX-1").await.unwrap();
+    assert_eq!(
+        (after.step, after.state),
+        (SendStep::Start, SendState::Failed),
+        "{after:?}"
+    );
+    program(b, true);
+    after
+}
+
+async fn retried(b: &mut Boards) -> Value {
+    b.rig
+        .ok("boards.retry", json!({"board_id": 7, "key": "FIX-1"}))
+        .await;
+    let after = b.settled("FIX-1").await.unwrap();
+    assert_eq!(after.state, SendState::Started, "{after:?}");
+    let mut sessions = b.sessions().await;
+    assert_eq!(sessions.len(), 1);
+    sessions.remove(0)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_works_after_a_failure_that_came_after_the_worktree() {
+    let mut b = boards().await;
+    failed_late(&mut b).await;
+    let session = retried(&mut b).await;
+    assert_eq!(session["branch"], "FIX-1-fix-fix-1", "{session}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_that_was_there_before_is_never_deleted() {
+    let mut b = boards().await;
+    git(Path::new(&b.repo), &["branch", "mine"]);
+    let workspace = json!({"kind": "worktree", "repo_path": b.repo, "branch": "mine"});
+    let session = b
+        .rig
+        .ok("sessions.create", json!({"workspace": workspace}))
+        .await;
+    let id = session["id"].as_str().unwrap().to_string();
+    b.rig
+        .wait_for(&id, "the failure", |s| s["state"] == "failed")
+        .await;
+    git(
+        Path::new(&b.repo),
+        &["rev-parse", "--verify", "refs/heads/mine"],
+    );
+}
+
+/// Core stopped after git had made the worktree and before its path was stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_takes_a_free_name_when_the_worktree_was_left_behind() {
+    let mut b = boards().await;
+    failed_late(&mut b).await;
+    let left = b
+        .rig
+        .root
+        .join("home/switchyard/worktrees/repo/FIX-1-fix-fix-1");
+    git(
+        Path::new(&b.repo),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "FIX-1-fix-fix-1",
+            left.to_str().unwrap(),
+        ],
+    );
+    let session = retried(&mut b).await;
+    assert_eq!(session["branch"], "FIX-1-fix-fix-1-2", "{session}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ticket_that_was_read_before_is_read_again_for_the_brief() {
+    let mut b = boards().await;
+    b.rig
+        .ok("boards.send", json!({"board_id": 7, "key": "FIX-1"}))
+        .await;
+    assert_eq!(b.settled("FIX-1").await.unwrap().state, SendState::NeedsYou);
+    b.rig
+        .ok("boards.remove", json!({"board_id": 7, "key": "FIX-1"}))
+        .await;
+    b.jira.put("FIX-1", TO_DO, "the newer description");
+    b.sent("FIX-1").await;
+    let brief = file(&b.sessions().await[0], "brief.md");
+    assert!(brief.contains("the newer description"), "{brief}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ticket_that_cannot_be_read_gets_no_agent() {
+    let mut b = boards().await;
+    b.jira.unreadable.store(true, Ordering::SeqCst);
+    b.send("FIX-1").await;
+    let after = b.settled("FIX-1").await.unwrap();
+    assert_eq!(
+        (after.step, after.state),
+        (SendStep::Start, SendState::Failed),
+        "{after:?}"
+    );
+    assert!(after.problem.unwrap().contains("Jira"));
+    assert!(b.sessions().await.is_empty());
+    b.jira.unreadable.store(false, Ordering::SeqCst);
+    retried(&mut b).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_that_breaks_off_says_why() {
+    let mut b = boards().await;
+    // A send whose item is not there: looking for its repository ends in an error.
+    b.store
+        .put_board_send(&StoredSend {
+            board_id: 7,
+            send: BoardSend {
+                key: "FIX-9".into(),
+                title: "Gone".into(),
+                step: SendStep::Repository,
+                state: SendState::Failed,
+                problem: None,
+                session_id: None,
+                suggestion: None,
+            },
+            repo_path: None,
+            base_branch: None,
+            branch: None,
+            starting_since: None,
+        })
+        .unwrap();
+    b.rig
+        .ok("boards.retry", json!({"board_id": 7, "key": "FIX-9"}))
+        .await;
+    let after = b.settled("FIX-9").await.unwrap();
+    assert_eq!(after.state, SendState::Failed, "{after:?}");
+    assert!(after.problem.is_some(), "{after:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_list_does_not_wait_for_jira() {
+    let mut b = boards().await;
+    b.jira.hold_boards.store(true, Ordering::SeqCst);
+    // A new Core has read nothing yet.
+    b.rig.stop_core().await;
+    b.rig.start_core().await;
+    let listed = tokio::time::timeout(std::time::Duration::from_secs(5), b.view())
+        .await
+        .expect("the answer waits for Jira");
+    assert_eq!(listed["name"], "Platform board");
+    assert!(listed.get("read_at").is_none(), "{listed}");
+    let mut watcher = Client::connect(&b.rig.cfg.socket_path).await;
+    watcher.call(1, "events.subscribe", Value::Null).await;
+    b.jira.hold_boards.store(false, Ordering::SeqCst);
+    while watcher.recv().await.unwrap()["params"]["type"] != "boards_changed" {}
+    assert!(b.view().await["read_at"].is_string());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_of_a_board_that_is_no_longer_chosen_stays_in_sight() {
+    let mut b = boards().await;
+    b.repo = b.rig.root.join("not-yet").display().to_string();
+    b.send("FIX-1").await;
+    b.settled("FIX-1").await;
+    let mut settings = b.rig.ok("settings.get", Value::Null).await;
+    settings["jira_boards"] = json!([{"id": 8, "name": "Another"}, {"id": 9, "name": "A third"}]);
+    b.rig
+        .ok("settings.save", json!({"settings": settings}))
+        .await;
+    let views = b.rig.ok("boards.list", json!({})).await;
+    assert_eq!(views[0]["sends"][0]["key"], "FIX-1", "{views}");
+    assert_eq!(views[1]["sends"], json!([]), "{views}");
+    make_repo(Path::new(&b.repo.clone()));
+    b.rig
+        .ok("boards.retry", json!({"board_id": 8, "key": "FIX-1"}))
+        .await;
+    assert_eq!(b.settled("FIX-1").await.unwrap().state, SendState::Started);
+    assert_eq!(b.store.board_send("FIX-1").unwrap().unwrap().board_id, 8);
 }

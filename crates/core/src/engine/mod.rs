@@ -746,7 +746,7 @@ impl Api for Engine {
             Call::InboxPeople(p) => self.inbox_people(p).await,
             Call::InboxDraftComment(p) => self.inbox_draft_comment(&p.id).await,
             Call::BoardsAvailable(p) => self.boards_available(p).await,
-            Call::BoardsList => self.boards_list().await,
+            Call::BoardsList => self.boards_list(),
             Call::BoardsRefresh(p) => self.boards_refresh(p.id).await,
             Call::BoardsStatuses(p) => self.boards_statuses(p.id).await,
             Call::BoardsSend(p) => self.boards_send(p).await,

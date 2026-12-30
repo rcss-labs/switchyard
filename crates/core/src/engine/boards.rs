@@ -3,7 +3,7 @@
 //! at any point leaves either an agent or a sentence that says what happened.
 
 use super::connectors::jira_lacks;
-use super::inbox::failure_words;
+use super::inbox::{failure_words, OPEN_LIMIT};
 use super::*;
 use std::collections::HashSet;
 use std::path::Path;
@@ -164,17 +164,19 @@ impl Engine {
         to_value(&statuses)
     }
 
+    fn read_lock(&self, id: u64) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.boards.reading.lock().unwrap();
+        locks.entry(id).or_default().clone()
+    }
+
     /// Reads a chosen board. A failed read keeps the older picture and says why.
     async fn read_board(&self, id: u64) {
-        let lock = self
-            .boards
-            .reading
-            .lock()
-            .unwrap()
-            .entry(id)
-            .or_default()
-            .clone();
+        let lock = self.read_lock(id);
         let _one = lock.lock().await;
+        self.read_locked(id).await;
+    }
+
+    async fn read_locked(&self, id: u64) {
         let login = login_of(&self.settings());
         let read = async {
             let (jira, token) = self.boards_jira().await?;
@@ -248,12 +250,18 @@ impl Engine {
                     .collect(),
             })
             .collect();
+        // What was sent from a board that is no longer chosen shows on the first one: a ticket
+        // may be In Progress with nothing but its card to say that it has no agent.
+        let chosen = self.settings().jira_boards;
+        let first = chosen.first().is_some_and(|board| board.id == choice.id);
+        let gone = |id: u64| !chosen.iter().any(|board| board.id == id);
         let sends = self
             .store
             .board_sends()
             .map_err(store_err)?
             .into_iter()
-            .filter(|s| s.board_id == choice.id && s.send.state != SendState::Started)
+            .filter(|s| s.board_id == choice.id || (first && gone(s.board_id)))
+            .filter(|s| s.send.state != SendState::Started)
             .map(|s| s.send)
             .collect();
         Ok(BoardView {
@@ -269,14 +277,14 @@ impl Engine {
         })
     }
 
-    /// The boards as they are kept. One that was never read is read first; an older one is read
-    /// behind the answer, and the event brings the apps back.
-    pub(super) async fn boards_list(&self) -> ApiResult {
+    /// The boards as they are kept, at once: an app gives up on a slow call. One that was never
+    /// read, or long ago, is read behind the answer, and the event brings the apps back.
+    pub(super) fn boards_list(&self) -> ApiResult {
         let chosen = self.settings().jira_boards;
         for board in &chosen {
             match self.kept_read(board.id).and_then(|read| read.tried_at) {
-                None => self.read_board(board.id).await,
-                Some(at) if self.now() - at > STALE => self.read_behind(board.id),
+                None => self.read_unless_reading(board.id),
+                Some(at) if self.now() - at > STALE => self.read_unless_reading(board.id),
                 Some(_) => {}
             }
         }
@@ -288,6 +296,17 @@ impl Engine {
         let choice = self.chosen_board(id).ok_or_else(|| not_found("board"))?;
         self.read_board(id).await;
         to_value(&self.board_view(&choice)?)
+    }
+
+    fn read_unless_reading(&self, id: u64) {
+        let Ok(one) = self.read_lock(id).try_lock_owned() else {
+            return;
+        };
+        let engine = self.arc();
+        self.boards_spawn(async move {
+            let _one = one;
+            engine.read_locked(id).await;
+        });
     }
 
     fn read_behind(&self, id: u64) {
@@ -434,13 +453,18 @@ impl Engine {
         self.not_an_agent("", AGENTS_OPEN_WITH_YARD)?;
         let _deciding = self.deciding(&p.key).await;
         let stored = self.store.board_send(&p.key).map_err(store_err)?;
-        let stored = stored.ok_or_else(|| not_found("ticket on its way"))?;
+        let mut stored = stored.ok_or_else(|| not_found("ticket on its way"))?;
         if self.is_worked_on(&p.key) || stored.send.state == SendState::Started {
             return to_value(&stored.send);
         }
         if let Some(agent) = self.agent_of(&p.key)? {
             self.drop_send(stored.board_id, &p.key)?;
             return to_value(&has_agent(&p.key, &agent));
+        }
+        // Shown on another board than it was sent from: that one is gone, and this one's choice
+        // of In Progress counts.
+        if self.chosen_board(stored.board_id).is_none() && self.chosen_board(p.board_id).is_some() {
+            stored.board_id = p.board_id;
         }
         self.go_on(stored)
     }
@@ -466,28 +490,36 @@ impl Engine {
         let engine = self.arc();
         self.boards_spawn(async move {
             let _working = working;
-            if let Err(e) = engine.run_send(stored).await {
-                tracing::warn!("a ticket from a board stays where it is: {}", e.message);
+            if let Err(e) = engine.run_send(&mut stored).await {
+                engine.broke_off(stored, e);
             }
         });
         answer
     }
 
+    /// A send that an error ended is not left on its way: the card says why.
+    fn broke_off(&self, mut stored: StoredSend, error: RpcError) {
+        fail(&mut stored, error.message);
+        if let Err(e) = self.save_send(&stored) {
+            tracing::warn!("a ticket from a board stays where it is: {}", e.message);
+        }
+    }
+
     /// From the step of the send to its end. Every step is stored before it is done.
-    async fn run_send(&self, mut stored: StoredSend) -> Result<(), RpcError> {
+    async fn run_send(&self, stored: &mut StoredSend) -> Result<(), RpcError> {
         if stored.send.step == SendStep::Repository {
-            if !self.settle_repository(&mut stored).await? {
+            if !self.settle_repository(stored).await? {
                 return Ok(());
             }
             stored.send.step = SendStep::Move;
-            self.save_send(&stored)?;
+            self.save_send(stored)?;
         }
         if stored.send.step == SendStep::Move {
-            if let Err(why) = self.move_within_limit(&stored).await {
-                fail(&mut stored, why);
-                return self.save_send(&stored);
+            if let Err(why) = self.move_within_limit(stored).await {
+                fail(stored, why);
+                return self.save_send(stored);
             }
-            self.begin_start(&mut stored)?;
+            self.begin_start(stored)?;
         }
         self.start_agent(stored).await
     }
@@ -510,7 +542,8 @@ impl Engine {
         // Read whole first: a link to the repository is often in the description. Jira is only
         // read; nothing there changes before the repository is settled.
         if let Some(item) = self.store.get_source_item(&id).map_err(store_err)? {
-            self.item_for_brief(item).await;
+            // Without an answer the suggestion is made of what is there.
+            let _ = self.read_whole(&item, OPEN_LIMIT).await;
         }
         let params = crate::call::WorkspaceSuggestParams {
             source_item_id: Some(id),
@@ -573,12 +606,21 @@ impl Engine {
     }
 
     /// Starts the agent of a ticket that is in progress, and follows the start.
-    async fn start_agent(&self, mut stored: StoredSend) -> Result<(), RpcError> {
+    async fn start_agent(&self, stored: &mut StoredSend) -> Result<(), RpcError> {
         let key = stored.send.key.clone();
         // One may have been started meanwhile, from the Inbox.
         if let Some(agent) = self.agent_of(&key)? {
             stored.send.session_id = Some(agent.id);
             return self.follow_start(stored).await;
+        }
+        // Read whole every time: no poll keeps a board's item up to date, and an agent is not
+        // started with an older text or little more than a title.
+        let item = self.store.get_source_item(&item_id(&key));
+        if let Some(item) = item.map_err(store_err)? {
+            if let Err(why) = self.read_whole(&item, OPEN_LIMIT).await {
+                fail(stored, why);
+                return self.save_send(stored);
+            }
         }
         let failed = stored
             .send
@@ -589,6 +631,9 @@ impl Engine {
         let started = match failed {
             // The session this send made: no second one beside it.
             Some(session) => {
+                if session.path.is_empty() {
+                    self.give_a_free_branch(stored, &session.id).await?;
+                }
                 let again = crate::call::RetryParams {
                     id: session.id,
                     start_over: false,
@@ -597,13 +642,13 @@ impl Engine {
             }
             None => {
                 stored.send.session_id = None;
-                self.save_send(&stored)?;
-                self.create_for_ticket(&mut stored).await
+                self.save_send(stored)?;
+                self.create_for_ticket(stored).await
             }
         };
         if let Err(e) = started {
-            fail(&mut stored, e.message);
-            return self.save_send(&stored);
+            fail(stored, e.message);
+            return self.save_send(stored);
         }
         self.follow_start(stored).await
     }
@@ -617,7 +662,7 @@ impl Engine {
         let branch = match stored.branch.clone() {
             Some(branch) => branch,
             None => {
-                let branch = self.free_branch(&repo_path, &stored.send.key).await?;
+                let branch = self.free_branch(&repo_path, &stored.send.key, None).await?;
                 stored.branch = Some(branch.clone());
                 self.save_send(stored)?;
                 branch
@@ -644,10 +689,38 @@ impl Engine {
             .map(drop)
     }
 
-    /// The branch the Inbox would take for the ticket, or with `-2`, `-3` ... behind it while
+    /// Before a session is prepared again: what a stop of Core left behind can hold the name,
+    /// and git makes no second branch of it.
+    async fn give_a_free_branch(&self, stored: &mut StoredSend, id: &str) -> Result<(), RpcError> {
+        let (Some(repo_path), Some(had)) = (stored.repo_path.clone(), stored.branch.clone()) else {
+            return Ok(());
+        };
+        let free = self
+            .free_branch(&repo_path, &stored.send.key, Some(&had))
+            .await?;
+        if free == had {
+            return Ok(());
+        }
+        let Some(mut request) = self.load_request(id) else {
+            return Ok(());
+        };
+        if let WorkspaceRequest::Worktree { branch, .. } = &mut request.workspace {
+            *branch = Some(free.clone());
+        }
+        self.persist_request(id, &request);
+        stored.branch = Some(free);
+        self.save_send(stored)
+    }
+
+    /// `keep` while it is free; else the branch the Inbox would take for the ticket, or with `-2`, `-3` ... behind it while
     /// that branch or the folder of its worktree is there: an earlier agent of the ticket keeps
     /// both.
-    async fn free_branch(&self, repo_path: &str, key: &str) -> Result<String, RpcError> {
+    async fn free_branch(
+        &self,
+        repo_path: &str,
+        key: &str,
+        keep: Option<&str>,
+    ) -> Result<String, RpcError> {
         let item = self
             .store
             .get_source_item(&item_id(key))
@@ -659,6 +732,7 @@ impl Engine {
         let root = configured.as_ref().map(|r| r.worktree_root.as_str());
         let root = super::copies::worktree_root(root, repo_path, &home.to_string_lossy());
         let repo = expand_tilde(repo_path, &home);
+        let keep = keep.map(str::to_string);
         tokio::task::spawn_blocking(move || {
             let git = git::Git::default();
             let free = |branch: &String| {
@@ -666,11 +740,12 @@ impl Engine {
                 git.branch_tip(&repo, branch).is_none()
                     && std::fs::symlink_metadata(folder).is_err()
             };
-            (1..100)
-                .map(|n| match n {
-                    1 => name.clone(),
-                    _ => format!("{name}-{n}"),
-                })
+            let numbered = (1..100).map(|n| match n {
+                1 => name.clone(),
+                _ => format!("{name}-{n}"),
+            });
+            keep.into_iter()
+                .chain(numbered)
                 .find(free)
                 .ok_or_else(|| conflict(format!("Every branch name for {name} is taken.")))
         })
@@ -678,11 +753,11 @@ impl Engine {
         .map_err(internal)?
     }
 
-    async fn follow_start(&self, mut stored: StoredSend) -> Result<(), RpcError> {
+    async fn follow_start(&self, stored: &mut StoredSend) -> Result<(), RpcError> {
         loop {
-            match self.look_at_agent(&mut stored) {
+            match self.look_at_agent(stored) {
                 Now::Over => return self.drop_send(stored.board_id, &stored.send.key),
-                Now::Changed => self.save_send(&stored)?,
+                Now::Changed => self.save_send(stored)?,
                 Now::Keep => {}
             }
             if stored.send.state != SendState::Running {
@@ -780,10 +855,11 @@ impl Engine {
                 SendStep::Move => {
                     let working = self.claim_ticket(&key);
                     let engine = self.arc();
+                    let mut stored = stored.clone();
                     self.boards_spawn(async move {
                         let _working = working;
-                        if let Err(e) = engine.recover_move(stored).await {
-                            tracing::warn!("a ticket from a board stays: {}", e.message);
+                        if let Err(e) = engine.recover_move(&mut stored).await {
+                            engine.broke_off(stored, e);
                         }
                     });
                     continue;
@@ -821,7 +897,7 @@ impl Engine {
     }
 
     /// A move that a stop cut off: it goes on only when Jira says that the ticket was moved.
-    async fn recover_move(&self, mut stored: StoredSend) -> Result<(), RpcError> {
+    async fn recover_move(&self, stored: &mut StoredSend) -> Result<(), RpcError> {
         let key = stored.send.key.clone();
         let wanted = self
             .chosen_board(stored.board_id)
@@ -841,10 +917,10 @@ impl Engine {
             Err(why) => Some(why),
         };
         if let Some(why) = problem {
-            fail(&mut stored, why);
-            return self.save_send(&stored);
+            fail(stored, why);
+            return self.save_send(stored);
         }
-        self.begin_start(&mut stored)?;
+        self.begin_start(stored)?;
         self.start_agent(stored).await
     }
 }
