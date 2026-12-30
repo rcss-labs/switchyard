@@ -10,10 +10,13 @@ Rectangle {
     signal removeAsked()
     signal openAgent(string id)
 
-    // Approve waits a moment after a proposal appears or changes: a click meant for what stood there before approves nothing.
+    // Approve and Reject wait a moment after what is on screen of a proposal appears, changes or moves: a click meant for
+    // what stood there before answers nothing, and nothing is approved that nobody had time to read.
     readonly property string at: row.proposal.at || ""
     property bool settled: false
-    onAtChanged: hold()
+    readonly property string said: at + JSON.stringify([row.proposal.heading, row.proposal.rows, row.proposal.why])
+    onSaidChanged: hold()
+    onYChanged: hold() // a card above came, went or grew
     onVisibleChanged: hold() // the wait starts when the card is seen
     Component.onCompleted: hold()
     function hold() {
@@ -90,6 +93,7 @@ Rectangle {
 
         Rectangle {
             objectName: "routineProposal-" + card.key
+            onYChanged: card.hold()
             visible: card.at !== ""
             Layout.fillWidth: true
             Layout.topMargin: Look.xs
@@ -131,7 +135,7 @@ Rectangle {
                     ActionButton {
                         id: reject
                         objectName: "routineReject-" + card.key
-                        enabled: !card.row.busy
+                        enabled: !card.row.busy && card.settled
                         text: "Reject"
                         Accessible.name: "Reject, " + card.row.name
                         onClicked: app.routines.reject(card.key, card.at)
