@@ -49,12 +49,14 @@ pub(super) fn write(file: &Path, list: &[Value]) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let new = file.with_extension("json.new");
     let _ = std::fs::remove_file(&new);
-    std::fs::OpenOptions::new()
+    let mut written = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&new)?
-        .write_all(&serde_json::to_vec(list)?)?;
+        .open(&new)?;
+    written.write_all(&serde_json::to_vec(list)?)?;
+    // Before it takes the old one's place: a power loss must not leave an empty file there.
+    written.sync_all()?;
     std::fs::rename(&new, file)
 }
 

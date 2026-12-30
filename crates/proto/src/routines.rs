@@ -28,6 +28,9 @@ pub const METHOD_ROUTINES_APPROVE: &str = "routines.approve";
 pub const METHOD_ROUTINES_REJECT: &str = "routines.reject";
 /// `{}` -> `RoutineConnection[]`: names and kinds only, for `yard`.
 pub const METHOD_ROUTINES_CONNECTIONS: &str = "routines.connections";
+/// `{}` -> `{problem?: string}`: a sentence for the owner when the file of the routines could not
+/// be read. It names the file.
+pub const METHOD_ROUTINES_PROBLEM: &str = "routines.problem";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

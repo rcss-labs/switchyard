@@ -763,6 +763,7 @@ impl Api for Engine {
             Call::RoutinesApprove(p) => self.routines_approve(p).await,
             Call::RoutinesReject(p) => self.routines_reject(p).await,
             Call::RoutinesConnections => self.routines_connections(),
+            Call::RoutinesProblem => self.routines_problem(),
             Call::TemplatesList => self.templates_list(),
             Call::TemplatesSave(p) => self.templates_save(p.template),
             Call::TemplatesDelete(p) => self.templates_delete(&p.id),

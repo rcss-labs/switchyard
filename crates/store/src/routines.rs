@@ -37,12 +37,14 @@ impl Store {
         list_docs(&self.conn(), "routine_runs", "id", "ORDER BY at", [])
     }
 
-    /// Keeps the newest `keep` runs of a routine.
+    /// Keeps the newest `keep` runs of a routine, and every run that is not over: without its
+    /// row the next run would not know that an agent still works or waits.
     pub fn trim_routine_runs(&self, routine_id: &str, keep: usize) -> Result<()> {
         self.conn().execute(
             "DELETE FROM routine_runs WHERE routine_id = ?1 AND id NOT IN (
                 SELECT id FROM routine_runs WHERE routine_id = ?1
-                ORDER BY at DESC, rowid DESC LIMIT ?2)",
+                ORDER BY at DESC, rowid DESC LIMIT ?2)
+             AND json_extract(data, '$.state') NOT IN ('starting', 'running', 'waiting')",
             params![routine_id, keep as i64],
         )?;
         Ok(())

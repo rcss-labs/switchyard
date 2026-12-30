@@ -55,6 +55,8 @@ pub(super) struct Book {
     list: Mutex<Vec<Value>>,
     /// The file is there and could not be read at all: nothing may be written over it.
     unread: bool,
+    /// What the owner has to be told about the file, since this start.
+    problem: Option<String>,
 }
 
 fn read(entry: &Value) -> Option<Entry> {
@@ -65,18 +67,34 @@ impl Book {
     pub(super) fn load(data_dir: &Path) -> Self {
         let file = data_dir.join("routines.json");
         let mut unread = false;
+        let mut problem = None;
+        let cannot_change = |why: &str| {
+            let file = file.display();
+            Some(format!("The routines cannot be {why}. The file is {file}."))
+        };
         let list = match std::fs::read(&file) {
             Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|e| {
                 // Not the reason whole: it can quote a prompt.
                 tracing::warn!("routines.json cannot be read, line {}", e.line());
-                let moved = std::fs::rename(&file, aside(&file));
-                unread = moved.and_then(|()| write(&file, &[])).is_err();
+                let kept = aside(&file);
+                if std::fs::rename(&file, &kept).is_err() {
+                    unread = true;
+                    problem = cannot_change("read, so none runs and none can be saved");
+                } else {
+                    unread = write(&file, &[]).is_err();
+                    problem = Some(format!(
+                        "The routines could not be read, so none of them runs. The file is \
+                         kept as {}.",
+                        kept.display()
+                    ));
+                }
                 Vec::new()
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => {
                 tracing::warn!("routines.json cannot be read: {e}");
                 unread = true;
+                problem = cannot_change("read, so none runs and none can be saved");
                 Vec::new()
             }
         };
@@ -84,7 +102,12 @@ impl Book {
             file,
             list: Mutex::new(list),
             unread,
+            problem,
         }
+    }
+
+    pub(super) fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 
     /// Those that this version can read.

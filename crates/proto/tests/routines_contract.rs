@@ -80,6 +80,7 @@ fn the_names_of_methods_the_event_the_notice_and_the_capability() {
             METHOD_ROUTINES_APPROVE,
             METHOD_ROUTINES_REJECT,
             METHOD_ROUTINES_CONNECTIONS,
+            METHOD_ROUTINES_PROBLEM,
         ],
         [
             "routines.list",
@@ -92,6 +93,7 @@ fn the_names_of_methods_the_event_the_notice_and_the_capability() {
             "routines.approve",
             "routines.reject",
             "routines.connections",
+            "routines.problem",
         ]
     );
     assert_eq!(CAPABILITY_ROUTINES, "routines");

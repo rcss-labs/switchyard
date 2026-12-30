@@ -324,6 +324,9 @@ fn routine_ok(r: &switchyard_proto::RoutineInput) -> Result<(), &'static str> {
     let id_ok = |id: &String| !id.is_empty() && id.len() <= 256;
     if !(1..=100).contains(&r.name.trim().chars().count()) {
         Err("name must be 1 to 100 characters")
+    } else if r.name.chars().any(char::is_control) {
+        // It is the title of a notification.
+        Err("name must be one line of plain text")
     } else if r.prompt.trim().is_empty() || r.prompt.len() > 32 * 1024 {
         Err("the prompt must be 1 character to 32 KiB")
     } else if r.id.as_deref().is_some_and(|id| id.len() > 256) {
@@ -498,6 +501,7 @@ calls! {
         AwsProfiles = "aws.profiles",
         RoutinesList = "routines.list",
         RoutinesConnections = "routines.connections",
+        RoutinesProblem = "routines.problem",
         TemplatesList = "templates.list",
         SettingsGet = "settings.get",
         CredentialsList = "credentials.list",
@@ -1295,6 +1299,7 @@ mod tests {
                 json!({"id": "x", "at": "2027-01-04T09:00:00Z"}),
             ),
             ("routines.connections", Value::Null),
+            ("routines.problem", Value::Null),
             ("templates.list", Value::Null),
             (
                 "templates.save",
