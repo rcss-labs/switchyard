@@ -1429,6 +1429,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 on_limit: None,
                 circles: None,
                 circles_quiet: false,
+                routine: None,
                 collisions: 0,
                 limit_stop: None,
                 id: id.clone(),

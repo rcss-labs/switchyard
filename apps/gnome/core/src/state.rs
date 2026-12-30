@@ -720,7 +720,8 @@ impl AppState {
             // The controller re-lists the inbox and the extensions.
             Event::InboxChanged { .. }
             | Event::ExtensionsChanged {}
-            | Event::TemplatesChanged {} => None,
+            | Event::TemplatesChanged {}
+            | Event::RoutinesChanged {} => None,
             // The controller hands it to `copies::Disk`.
             Event::CopiesChanged(_) => None,
             // The controller lists them again.
