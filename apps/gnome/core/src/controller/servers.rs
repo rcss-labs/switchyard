@@ -4,7 +4,21 @@
 use super::Controller;
 use crate::RpcResult;
 use serde_json::{json, Value};
-use switchyard_proto::{method, Servers, CAPABILITY_SERVERS};
+use switchyard_proto::{
+    method, Servers, CAPABILITY_SAVED_SERVERS, CAPABILITY_SERVERS, SAVED_OWNER,
+};
+
+/// A call about a server, as Core takes it: the connections saved in Settings have methods of
+/// their own and name no agent.
+fn addressed(method_name: &str, mut params: Value) -> (String, Value) {
+    if params["session_id"] != SAVED_OWNER {
+        return (method_name.to_string(), params);
+    }
+    if let Some(named) = params.as_object_mut() {
+        named.remove("session_id");
+    }
+    (format!("saved_{method_name}"), params)
+}
 
 impl Controller {
     /// The agent whose "Servers" panel is on screen; `None` when the panel goes.
@@ -16,25 +30,33 @@ impl Controller {
         }
     }
 
+    /// The list of `owner` goes from the screen; another one that came meanwhile stays.
+    pub fn hide_servers(&self, owner: &str) {
+        if self.snapshot().servers.shown.as_deref() == Some(owner) {
+            self.show_servers(None);
+        }
+    }
+
     /// Reads the list of the agent that is shown, from a Core that has it.
     pub fn load_servers(&self) {
         let state = self.snapshot();
         let Some(session) = state.servers.shown.clone() else {
             return;
         };
-        if !state.has(CAPABILITY_SERVERS) {
+        let capability = match session == SAVED_OWNER {
+            true => CAPABILITY_SAVED_SERVERS,
+            false => CAPABILITY_SERVERS,
+        };
+        if !state.has(capability) {
             return;
         }
         let (this, ticket) = (self.clone(), self.ticket());
-        self.request(
-            method::SERVERS_LIST,
-            json!({"session_id": session}),
-            move |result: RpcResult<Servers>| {
-                this.update(|s| {
-                    s.servers.take(ticket, &session, result);
-                });
-            },
-        );
+        let (name, params) = addressed(method::SERVERS_LIST, json!({"session_id": session}));
+        self.request(&name, params, move |result: RpcResult<Servers>| {
+            this.update(|s| {
+                s.servers.take(ticket, &session, result);
+            });
+        });
     }
 
     /// One of the calls that change the list and answer it: `servers.save`, `remove` and
@@ -52,7 +74,8 @@ impl Controller {
             .unwrap_or_default()
             .to_string();
         let (this, ticket) = (self.clone(), self.ticket());
-        self.request(method, params, move |result: RpcResult<Servers>| {
+        let (name, params) = addressed(method, params);
+        self.request(&name, params, move |result: RpcResult<Servers>| {
             let mut taken = false;
             if let Ok(list) = &result {
                 this.update(|s| taken = s.servers.take(ticket, &session, Ok(list.clone())));

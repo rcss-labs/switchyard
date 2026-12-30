@@ -20,7 +20,9 @@ use gtk::{gio, glib};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use switchyard_proto::{method, ProjectColor, Session, CAPABILITY_ENGINE_SWITCH};
+use switchyard_proto::{
+    method, ProjectColor, Session, CAPABILITY_ENGINE_SWITCH, CAPABILITY_ROUTINES,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
@@ -31,6 +33,7 @@ pub enum Selection {
     Usage,
     Machine,
     Plan,
+    Routines,
     Timeline,
     Logs,
     Search,
@@ -78,6 +81,7 @@ fn row_name(selection: &Selection) -> String {
         Selection::Usage => "usage".into(),
         Selection::Machine => "machine".into(),
         Selection::Plan => "plan".into(),
+        Selection::Routines => "routines".into(),
         Selection::Timeline => "timeline".into(),
         Selection::Logs => "logs".into(),
         Selection::Search => "search".into(),
@@ -346,6 +350,7 @@ impl Sidebar {
             "machine" => UiCommand::OpenMachine,
             "branches" => UiCommand::OpenBranches,
             "plan" => UiCommand::OpenPlan,
+            "routines" => UiCommand::OpenRoutines,
             "timeline" => UiCommand::OpenTimeline,
             "logs" => UiCommand::OpenLogs,
             "search" => UiCommand::OpenSearch,
@@ -465,6 +470,9 @@ impl Sidebar {
                 plan,
                 app_core::timeline::supported(&state.capabilities),
                 app_core::logs::supported(&state.capabilities),
+                state
+                    .has(CAPABILITY_ROUTINES)
+                    .then(|| state.routines.proposals()),
             ),
             &search,
             &terminals,
@@ -520,6 +528,14 @@ impl Sidebar {
             "Inbox",
             state.inbox_unseen(),
         ));
+        if state.has(CAPABILITY_ROUTINES) {
+            self.list.append(&nav_row(
+                "routines",
+                "media-playlist-repeat-symbolic",
+                "Routines",
+                state.routines.proposals(),
+            ));
+        }
         if app_core::search::supported(&state.capabilities) {
             self.list.append(&nav_row(
                 "search",
@@ -1115,7 +1131,14 @@ fn row_detail(agent: &Session) -> String {
         }
         _ => state_label(agent.state).to_string(),
     };
-    format!("{} · {what}", agent_kind_label(kind_of(agent)))
+    let kind = agent_kind_label(kind_of(agent));
+    match &agent.routine {
+        Some(routine) => {
+            let routine = app_core::copies::visible(&routine.name);
+            format!("{kind} · Routine: {routine} · {what}")
+        }
+        None => format!("{kind} · {what}"),
+    }
 }
 
 fn circles_offered(state: &AppState) -> bool {

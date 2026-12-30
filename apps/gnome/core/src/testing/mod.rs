@@ -10,6 +10,7 @@ mod fake_insight;
 mod fake_kinds;
 mod fake_plan;
 mod fake_pulls;
+mod fake_routines;
 mod fake_search;
 mod fake_servers;
 mod fake_switch;
@@ -34,6 +35,7 @@ pub use fake_insight::{enable_insight, FakeInstruments};
 pub use fake_kinds::{enable_kinds, found, FakeKinds};
 pub use fake_plan::{busy_plan, sample_plan};
 pub use fake_pulls::{sample_pull, FakePulls};
+pub use fake_routines::{enable_routines, routine, FakeRoutines, PROPOSED_AT};
 pub use fake_search::{FakeConversation, FakeSearch};
 pub use fake_servers::{
     changed_key_server, database_servers, enable_databases, enable_servers, no_servers,

@@ -86,6 +86,7 @@ fn the_tabs_make_room_for_every_page_there_is() {
     let host = Host::new(|data| {
         enable_telemetry(data);
         enable_copies(data);
+        app_core::testing::enable_routines(data);
     });
     pump_until("the disk page", || {
         SettingsPage::offered(&host.controller.snapshot()).contains(&SettingsPage::Disk)
@@ -114,7 +115,7 @@ fn the_tabs_make_room_for_every_page_there_is() {
         pause(300);
         strip()
     };
-    // The ten tabs are about 969 px wide.
+    // The eleven tabs are about 1083 px wide.
     assert!(!at(980).is_mapped(), "a drop-down where they would not fit");
     let wide = at(1100);
     assert!(wide.is_mapped(), "tabs where they fit");

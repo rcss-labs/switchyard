@@ -197,6 +197,11 @@ echo THE-LAST-LINE
             return;
         }
 
+        if std::env::var_os("SY_ONLY_ROUTINES").is_some() {
+            crate::routines_tests::the_routines();
+            return;
+        }
+
         // 1. A terminal that was never put on any window.
         runs_and_is_read(&vte::Terminal::new(), "never shown");
 
@@ -321,6 +326,7 @@ echo THE-LAST-LINE
         crate::search_tests::search_old_work();
         crate::watch_tests::circles_collisions_and_limits();
         crate::plan_tests::the_plan_screen();
+        crate::routines_tests::the_routines();
         crate::tools_tests::the_timeline_the_log_reader_and_the_tunnels();
         crate::jump_tests::the_jump_field();
         crate::item_actions_tests::changing_items();

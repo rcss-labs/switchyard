@@ -20,6 +20,7 @@ pub enum SettingsPage {
     Agents,
     Credentials,
     Hosts,
+    Connections,
     FinishDefaults,
     Templates,
     Disk,
@@ -28,12 +29,13 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 10] = [
+    pub const ALL: [SettingsPage; 11] = [
         SettingsPage::General,
         SettingsPage::Sources,
         SettingsPage::Agents,
         SettingsPage::Credentials,
         SettingsPage::Hosts,
+        SettingsPage::Connections,
         SettingsPage::FinishDefaults,
         SettingsPage::Templates,
         SettingsPage::Disk,
@@ -48,6 +50,7 @@ impl SettingsPage {
             SettingsPage::Agents => "Agents",
             SettingsPage::Credentials => "Credentials",
             SettingsPage::Hosts => "Hosts",
+            SettingsPage::Connections => "Connections",
             SettingsPage::FinishDefaults => "Finish defaults",
             SettingsPage::Templates => "Templates",
             SettingsPage::Disk => "Free disk space",
@@ -62,6 +65,7 @@ impl SettingsPage {
             SettingsPage::Agents => "agents",
             SettingsPage::Credentials => "credentials",
             SettingsPage::Hosts => "hosts",
+            SettingsPage::Connections => "connections",
             SettingsPage::FinishDefaults => "finish",
             SettingsPage::Templates => "templates",
             SettingsPage::Disk => "disk",
@@ -76,6 +80,7 @@ impl SettingsPage {
             SettingsPage::Agents => "Agents",
             SettingsPage::Credentials => "Credentials",
             SettingsPage::Hosts => "Hosts",
+            SettingsPage::Connections => "Connections",
             SettingsPage::FinishDefaults => "Finish defaults",
             SettingsPage::Templates => "Templates",
             SettingsPage::Disk => "Disk",
@@ -87,6 +92,10 @@ impl SettingsPage {
     pub fn offered(state: &app_core::state::AppState) -> Vec<SettingsPage> {
         let all = SettingsPage::ALL.into_iter();
         all.filter(|p| *p != SettingsPage::Disk || state.disk.supported)
+            .filter(|p| {
+                *p != SettingsPage::Connections
+                    || state.has(switchyard_proto::CAPABILITY_SAVED_SERVERS)
+            })
             .filter(|p| {
                 *p != SettingsPage::Telemetry || app_core::telemetry::supported(&state.capabilities)
             })
@@ -123,6 +132,9 @@ pub enum UiCommand {
     OpenMachine,
     OpenBranches,
     OpenPlan,
+    /// The page "Routines" at the routine of this name, which an agent proposes something for.
+    OpenRoutine(String),
+    OpenRoutines,
     OpenTimeline,
     OpenLogs,
     /// A file, on this computer or a host, in the reader for big logs.
