@@ -57,6 +57,7 @@ async fn claim_returns_what_launch_agent_built_and_only_once() {
             "yumdrake",
             "aws_inbox",
             "servers",
+            "saved_servers",
             "agent_opencode",
             "calendar",
             "hold",

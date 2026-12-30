@@ -38,6 +38,8 @@ and then, through Core and \`yard connect\`:
   - an SSH configuration that says the opposite of yard's options changes nothing
   - a removed server ends its connection; a killed yard leaves no ssh
   - an agent in review keeps its passwords; a finished one loses them
+  - a routine with a saved server starts by itself, runs a command with nobody present, and
+    another saved server is refused by name
   - 5 MB arrive as they were; a jump host that asks for a password gets none and no login
 
   --server-only  only the first part: nothing of Switchyard is built or started
@@ -1100,6 +1102,56 @@ scenario_finished_agent() {
   fi
 }
 
+# ---- a routine with saved connections --------------------------------------------
+
+saved_id() { rpc saved_servers.list </dev/null | jq -re --arg n "$1" '.servers[] | select(.name == $n) | .id'; }
+
+# Tries a saved connection, which needs no agent; a key that it offers is accepted as in Settings.
+try_saved() { # name
+  local id offered
+  id="$(saved_id "$1")"
+  offered="$(jq -n --arg i "$id" '{id:$i}' | rpc saved_servers.try |
+    jq -r --arg i "$id" '.servers[] | select(.id == $i) | .host_key.offered.fingerprint // empty')"
+  [[ -n $offered ]] || return 0
+  jq -n --arg i "$id" --arg f "$offered" '{id:$i,fingerprint:$f}' | rpc saved_servers.accept_key >/dev/null
+  jq -n --arg i "$id" '{id:$i}' | rpc saved_servers.try >/dev/null
+}
+
+# A routine due in two minutes, while only a stand-in for the app is open. Sets session to its
+# agent's once that runs.
+routine_runs() { # ids of its connections
+  local routine at run="" deadline=$((SECONDS + 300))
+  in_core sh -c 'cat >/tmp/sy-app.py' <"$root/scripts/servers-real/app.py"
+  docker exec -d "$run_id-core" python3 -I /tmp/sy-app.py
+  at="$(in_core date -d '+2 minutes' +%Y-%m-%dT%H:%M)"
+  routine="$(printf '%s\n' "$@" | jq -R . | jq -s --arg at "$at" '{routine:{name:"real", prompt:"Look.",
+    schedule:{kind:"once", at:$at}, workspace:{kind:"own"}, connections:.}}' | rpc routines.save | jq -re .id)"
+  while ((SECONDS < deadline)); do
+    run="$(jq -n --arg i "$routine" '{id:$i}' | rpc routines.runs | jq -c '.[0] // empty')"
+    [[ $(jq -r .state <<<"${run:-null}") != running ]] || break
+    sleep 2
+  done
+  [[ $(jq -r .state <<<"${run:-null}") == running ]] || abort "the routine did not run: ${run:-no run}"
+  session="$(jq -re .session_id <<<"$run")"
+}
+
+# After everything else: the password of a saved connection stays in the key store.
+scenario_routine() {
+  local had=$failures name
+  jq -n --arg p "$secret_pw" '{server:{name:"chosen", protocol:"ssh", address:"server", user:"pw", auth:"password"}, secret:$p}' |
+    rpc saved_servers.save >/dev/null
+  jq -n '{server:{name:"other", protocol:"ssh", address:"server", user:"key", auth:"key_file", key_file:"/run/sy/keys/id_key"}}' |
+    rpc saved_servers.save >/dev/null
+  for name in chosen other; do try_saved "$name"; done
+  routine_runs "$(saved_id chosen)"
+  connect chosen 'echo ok; exit 7'
+  ran || fail "a routine's agent, yard connect chosen: exit $code, output '$out': $err"
+  connect other true
+  [[ $code -ne 0 && $err == *"no server named other"* ]] ||
+    fail "a connection that the routine does not have: exit $code: $err"
+  ((failures > had)) || pass "a routine's agent runs a command with nobody present, and another saved server is refused by name"
+}
+
 main() {
   require_tools
   trap cleanup EXIT
@@ -1141,6 +1193,7 @@ main() {
   scenario_try
   scenario_review_and_back
   scenario_finished_agent
+  scenario_routine
 }
 
 main
