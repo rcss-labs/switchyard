@@ -14,6 +14,7 @@ SettingsPane {
                         slack_trigger_emoji: settings.slack_trigger_emoji || "" }
         // A Core without AWS is sent nothing of it.
         if (app.connectors.aws) draft.aws = app.connectors.awsSetting(settings.aws || {})
+        if (app.boards.supported) draft.jira_boards = JSON.parse(JSON.stringify(settings.jira_boards || []))
         return draft
     }
     fill: (draft) => {
@@ -25,6 +26,7 @@ SettingsPane {
         if (jql.text !== draft.jira_jql) { jql.text = draft.jira_jql; jql.cursorPosition = 0 }
         if (emoji.text !== draft.slack_trigger_emoji) emoji.text = draft.slack_trigger_emoji
         awsCard.fill(draft.aws)
+        boards.fill(draft.jira_boards)
     }
     collect: () => {
         const on = { jira: jira.checked, github: github.checked, slack: slack.checked, yumdrake: yumdrake.checked }
@@ -33,6 +35,7 @@ SettingsPane {
         for (const s in on) if (on[s] && enabled.indexOf(s) < 0) enabled.push(s)
         const out = { enabled_sources: enabled, jira_jql: jql.text, slack_trigger_emoji: emoji.text }
         if (app.connectors.aws && (shownAs ? shownAs.aws !== undefined : awsCard.filled)) out.aws = awsCard.draft
+        if (app.boards.supported && (shownAs ? shownAs.jira_boards !== undefined : boards.filled)) out.jira_boards = boards.chosen
         return out
     }
     problem: (draft) => draft.aws !== undefined && awsCard.amountBad ? awsCard.amountProblem : ""
@@ -43,6 +46,7 @@ SettingsPane {
     Connections { target: app; function onSettingsChanged() { pane.load() } }
     // The capability came after the settings were read.
     Connections { target: app.connectors; function onChanged() { if (app.connectors.aws && pane.shownAs && pane.shownAs.aws === undefined) pane.load() } }
+    Connections { target: app.boards; function onChanged() { if (app.boards.supported && pane.shownAs && pane.shownAs.jira_boards === undefined) pane.load() } }
     // An empty query is stored as the usual one.
     prepare: () => { jql.text = app.connectors.jqlOrDefault(jql.text) }
 
@@ -91,6 +95,7 @@ SettingsPane {
             text: bad ? app.connectors.testError : app.connectors.testCount
             color: Look.toneInk(bad ? "bad" : "good")
         }
+        BoardChoices { id: boards }
     }
     ConnectorCard {
         service: "github"

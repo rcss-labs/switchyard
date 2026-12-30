@@ -24,6 +24,7 @@
 #include "models/engineswitch.h"
 #include "models/logreader.h"
 #include "models/plan.h"
+#include "models/boards.h"
 #include "models/timeline.h"
 #include "models/tunnels.h"
 #include "models/servers.h"
@@ -93,6 +94,8 @@ class AppController : public QObject {
     Q_PROPERTY(int hostCount READ hostCount NOTIFY configChanged)
     // The connector cards, their form, the JQL test and the Inbox rows.
     Q_PROPERTY(sy::ConnectorsController *connectors READ connectors CONSTANT)
+    /// Jira boards (docs/api.md, "Jira boards").
+    Q_PROPERTY(sy::BoardsController *boards READ boards CONSTANT)
     // Calendar and held notifications
     Q_PROPERTY(sy::Calendar *calendar READ calendar CONSTANT)
     Q_PROPERTY(sy::Hold *hold READ hold CONSTANT)
@@ -170,6 +173,7 @@ public:
     sy::QuestionsPage *questions() { return &m_questionsPage; }
     sy::WorkersController m_workers;
     sy::ConnectorsController m_connectorCards;
+    sy::BoardsController m_boards;
     sy::Hold m_hold;
     sy::Calendar m_calendar; // after m_hold, which it reads
     sy::QuestionsController m_questions;
@@ -312,6 +316,7 @@ public:
     QVariantMap usageToday() const { return m_usage; }
     int hostCount() const { return m_hosts.rowCount(); }
     sy::ConnectorsController *connectors() { return &m_connectorCards; }
+    sy::BoardsController *boards() { return &m_boards; }
     sy::Calendar *calendar() { return &m_calendar; }
     sy::Hold *hold() { return &m_hold; }
     /// "Waiting on me": where the summary of a hold leads.

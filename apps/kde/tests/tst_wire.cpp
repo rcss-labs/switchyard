@@ -84,6 +84,8 @@ private slots:
         const auto inbox = Event::fromJson(obj(R"({"type":"inbox_changed","data":{"unseen":3}})"));
         QCOMPARE(inbox->type, Event::Type::InboxChanged);
         QCOMPARE(inbox->unseen, 3u);
+        const auto boards = Event::fromJson(obj(R"({"type":"boards_changed","data":{"id":7}})"));
+        QVERIFY(boards && boards->type == Event::Type::BoardsChanged);
         const auto removed = Event::fromJson(obj(R"({"type":"session_removed","data":{"id":"s9"}})"));
         QCOMPARE(removed->id, QString("s9"));
         const auto notice = Event::fromJson(obj(R"({"type":"notice","data":{"kind":"agent_failed","title":"T","body":"B","session_id":null}})"));

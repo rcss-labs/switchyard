@@ -576,6 +576,34 @@ static void waitingSwitch(Harness &s, const AgentKind &agent, SwitchPhase phase,
     s.daemon.pushSession(session);
 }
 
+// ---- Jira boards ---------------------------------------------------------------------------------
+
+static void openBoards(Harness &s)
+{
+    s.daemon.seedBoards();
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    QTRY_VERIFY(shown(s, "boardsRow"));
+    click(s, "boardsRow");
+    QTRY_VERIFY(shown(s, "boardsPage"));
+    s.settle(400);
+}
+
+/// The item of this name, dragged by the pointer onto the middle of the other.
+static void drag(Harness &s, const QString &from, const QString &onto)
+{
+    auto *a = s.itemNamed(from), *b = s.itemNamed(onto);
+    QVERIFY2(a && b, qPrintable(from + " " + onto));
+    QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+    const QPoint start = a->mapToScene(QPointF(40, 12)).toPoint(), end = sceneRect(b).center();
+    auto *view = s.window->quickWidget();
+    QTest::mousePress(view, Qt::LeftButton, {}, start);
+    for (int i = 1; i <= 8; ++i) QTest::mouseMove(view, start + (end - start) * i / 8);
+    QTest::mouseRelease(view, Qt::LeftButton, {}, end);
+    s.settle();
+}
+
 class TstQml : public QObject {
     Q_OBJECT
 private slots:
@@ -11224,7 +11252,183 @@ static void openBusyPlan(Harness &s)
 }
 
 private slots:
-    void thePlanShowsOneAgentAtATime()
+    // ---- Jira boards (docs/api.md "Jira boards") ---------------------------------------------------------
+
+void theJiraBoardsPageIsHiddenWithoutTheCapabilityOrAChosenBoard()
+{
+    // Boards are chosen, and this Core knows nothing of them.
+    {
+        Harness s(true, false);
+        s.daemon.seedBoards();
+        s.daemon.capabilities.removeAll("jira_boards");
+        s.server.listen();
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("");
+        s.settle();
+        QVERIFY(!shown(s, "boardsRow"));
+    }
+    // A Core that knows boards, with none chosen: still no page.
+    Harness s(true, false);
+    s.daemon.capabilities << "jira_boards";
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.settle();
+    QVERIFY(!shown(s, "boardsRow"));
+}
+
+void twoJiraBoardsCanBeSwitchedAndAChangeIsReadAgain()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    QCOMPARE(::textOf(s, "boardsSprint"), QString("Sprint 41"));
+    QCOMPARE(::textOf(s, "boardsRead"), QString("read 1 min ago"));
+    QVERIFY(!shown(s, "boardsProblem") && !shown(s, "boardsMore") && shown(s, "boardColumn_send"));
+    s.shot(schemeName() + "-jira-boards");
+    // Text from Jira is shown as it is.
+    QCOMPARE(::textOf(s, "boardTitle_FIX-1"), QString("Fix <b>login</b>"));
+    auto *picker = s.itemNamed("boardPicker");
+    QVERIFY(picker);
+    picker->setProperty("currentIndex", 1);
+    QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 1));
+    QTRY_VERIFY(shown(s, "boardCard_WEB-1"));
+    QVERIFY(!shown(s, "boardCard_FIX-1") && shown(s, "boardsProblem") && shown(s, "boardsMore"));
+    const int refreshed = s.daemon.boardCount("boards.refresh");
+    click(s, "boardsRefresh");
+    QTRY_COMPARE(s.daemon.boardCount("boards.refresh"), refreshed + 1);
+    QCOMPARE(s.daemon.boardCalls.last().second, (QJsonObject{{"id", 8}}));
+    s.daemon.setSend(8, "WEB-1", {{"key", "WEB-1"}, {"title", "New front page"}, {"step", "move"}, {"state", "running"}});
+    QTRY_VERIFY(shown(s, "boardSend_WEB-1"));
+    QVERIFY(!shown(s, "boardCard_WEB-1"));
+}
+
+void aDropOnSendToAgentSendsOnceAndNoOtherColumnTakesOne()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    s.daemon.boardSendDeferred = true;
+    drag(s, "boardCard_FIX-1", "boardColumn_1");
+    drag(s, "boardCard_FIX-1", "boardColumn_2");
+    QCOMPARE(s.daemon.boardCount("boards.send"), 0);
+    drag(s, "boardCard_FIX-1", "boardColumn_send");
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 1);
+    QCOMPARE(s.daemon.boardCalls.last().second, (QJsonObject{{"board_id", 7}, {"key", "FIX-1"}}));
+    // What a doubled drop does, before and after the answer.
+    s.controller.boards()->send("FIX-1");
+    // Core keeps the send before it answers.
+    s.daemon.setSend(7, "FIX-1", {{"key", "FIX-1"}, {"title", "Ticket"}, {"step", "move"}, {"state", "running"}});
+    s.server.release("boards.send", FakeReply::ok(QJsonObject{{"key", "FIX-1"}, {"title", "Ticket"}, {"step", "move"}, {"state", "running"}}));
+    s.settle();
+    s.controller.boards()->send("FIX-1");
+    s.settle();
+    QCOMPARE(s.daemon.boardCount("boards.send"), 1);
+}
+
+void aFailedSendShowsItsReasonWithRetryAndRemove()
+{
+    Harness s(true, false);
+    openBoards(s);
+    s.daemon.setSend(7, "FIX-2", {{"key", "FIX-2"}, {"title", "Rotate keys"}, {"step", "move"}, {"state", "failed"},
+                                  {"problem", "Choose what In Progress means for this board"}});
+    QTRY_VERIFY(shown(s, "boardRetry_FIX-2"));
+    QCOMPARE(::textOf(s, "boardReason_FIX-2"), QString("Choose what In Progress means for this board"));
+    QVERIFY(shown(s, "boardSetting_FIX-2") && !shown(s, "boardCard_FIX-2"));
+    s.shot(schemeName() + "-jira-boards-failed");
+    click(s, "boardRetry_FIX-2");
+    QTRY_COMPARE(s.daemon.boardCount("boards.retry"), 1);
+    QCOMPARE(s.daemon.boardCalls.last().second, (QJsonObject{{"board_id", 7}, {"key", "FIX-2"}}));
+    QTRY_VERIFY(!shown(s, "boardRetry_FIX-2"));
+    s.daemon.setSend(7, "FIX-2", {{"key", "FIX-2"}, {"title", "Rotate keys"}, {"step", "start"}, {"state", "failed"}, {"problem", "No worktree"}});
+    QTRY_VERIFY(shown(s, "boardRemove_FIX-2"));
+    QVERIFY(!shown(s, "boardSetting_FIX-2"));
+    click(s, "boardRemove_FIX-2");
+    QTRY_COMPARE(s.daemon.boardCount("boards.remove"), 1);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-2"));
+    s.daemon.setSend(7, "FIX-2", {{"key", "FIX-2"}, {"title", "Rotate keys"}, {"step", "move"}, {"state", "failed"},
+                                  {"problem", "Choose what In Progress means for this board"}});
+    QTRY_VERIFY(shown(s, "boardSetting_FIX-2"));
+    click(s, "boardSetting_FIX-2");
+    QTRY_COMPARE(s.controller.section(), QString("settings"));
+    QCOMPARE(s.controller.settingsSection(), QString("sources"));
+}
+
+void aTicketThatNeedsARepositoryIsSentWithTheChosenOne()
+{
+    Harness s(true, false);
+    openBoards(s);
+    const QJsonObject suggestion{{"primary", QJsonObject{{"path", "/home/bo/example"}, {"name", "example"}}}, {"confidence", "low"}};
+    s.daemon.setSend(7, "FIX-2", {{"key", "FIX-2"}, {"title", "Rotate keys"}, {"step", "repository"}, {"state", "needs_you"},
+                                  {"suggestion", suggestion}});
+    QTRY_VERIFY(shown(s, "boardChooseRepo_FIX-2"));
+    click(s, "boardChooseRepo_FIX-2");
+    QTRY_VERIFY(shown(s, "boardRepoBox"));
+    QCOMPARE(s.itemNamed("boardRepoBox")->property("editText").toString(), QString("/home/bo/example"));
+    s.itemNamed("boardRepoBase")->setProperty("text", "develop");
+    click(s, "boardRepoButtonsAccept");
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 1);
+    QCOMPARE(s.daemon.boardCalls.last().second,
+             (QJsonObject{{"board_id", 7}, {"key", "FIX-2"}, {"repo_path", "/home/bo/example"}, {"base_branch", "develop"}}));
+}
+
+void aTicketWithAnAgentOpensItAndItsCardOpensInJira()
+{
+    Harness s(true, false);
+    FakeOpener opener;
+    s.controller.setLinkOpener(&opener);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-4"));
+    click(s, "boardCard_FIX-4");
+    QTRY_COMPARE(opener.urls, QList<QUrl>{QUrl("https://example.atlassian.net/browse/FIX-4")});
+    // The keyboard: Enter opens the ticket, Shift+F10 its menu with "Send to Agent".
+    auto *card = s.itemNamed("boardCard_FIX-4");
+    QVERIFY(card->activeFocusOnTab());
+    QVERIFY(spokenName(card).contains("FIX-4") && spokenName(card).contains("Write the notes"));
+    card->forceActiveFocus(Qt::TabFocusReason);
+    press(s, Qt::Key_F10, Qt::ShiftModifier);
+    QTRY_VERIFY(shown(s, "boardMenuSend"));
+    s.daemon.boardSendAgent = "s2";
+    click(s, "boardMenuSend");
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 1);
+    QTRY_COMPARE(s.controller.selectedAgentId(), QString("s2"));
+    // An agent's page left the boards behind.
+    s.controller.selectAgent("");
+    click(s, "boardsRow");
+    QTRY_VERIFY(shown(s, "boardAgent_FIX-3"));
+    click(s, "boardAgent_FIX-3");
+    QTRY_COMPARE(s.controller.selectedAgentId(), QString("s1"));
+}
+
+void theJiraCardChoosesBoardsAndWhatInProgressMeans()
+{
+    Harness s(true, false);
+    s.daemon.capabilities << "jira_boards";
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.openSettings("sources");
+    QTRY_VERIFY(shown(s, "boardsChoose"));
+    click(s, "boardsChoose");
+    QTRY_VERIFY(shown(s, "boardPick_9"));
+    s.itemNamed("boardsSearch")->setProperty("text", "web");
+    QTRY_VERIFY(!shown(s, "boardPick_9"));
+    click(s, "boardPick_8");
+    click(s, "boardsDialogButtonsAccept");
+    QTRY_VERIFY(shown(s, "boardProgress_8"));
+    s.shot(schemeName() + "-jira-boards-settings");
+    auto *progress = s.itemNamed("boardProgress_8");
+    QTRY_COMPARE(progress->property("count").toInt(), 4);
+    progress->setProperty("currentIndex", 3);
+    QMetaObject::invokeMethod(progress, "activated", Q_ARG(int, 3));
+    s.settle();
+    click(s, "sourcesSave");
+    QTRY_COMPARE(s.daemon.settings.toJson().value("jira_boards").toArray(),
+                 (QJsonArray{QJsonObject{{"id", 8}, {"name", "Web board"}, {"in_progress", "4"}}}));
+    QTRY_VERIFY(shown(s, "boardsRow"));
+}
+
+void thePlanShowsOneAgentAtATime()
 {
     Harness s(false, false);
     openBusyPlan(s);
