@@ -6,6 +6,7 @@ use super::connectors::jira_lacks;
 use super::inbox::failure_words;
 use super::*;
 use std::collections::HashSet;
+use std::path::Path;
 use std::time::Duration;
 use switchyard_intake::jira::JiraSource;
 use switchyard_intake::jira_boards::{
@@ -20,6 +21,7 @@ use switchyard_proto::{
 };
 use switchyard_secrets::Secret;
 use switchyard_store::StoredSend;
+use switchyard_workspace::{expand_tilde, git};
 
 const AGENTS_OPEN_WITH_YARD: &str =
     "An agent opens agents with `yard new`, not from a board. Only the owner sends a ticket.";
@@ -379,21 +381,26 @@ impl Engine {
         }
         let stored = match stored {
             Some(mut stored) => {
-                let another = p.repo_path.is_some() && p.repo_path != stored.repo_path;
+                // Its agent is over: this is a new send, with the choice that comes with it.
+                if stored.send.state == SendState::Started {
+                    stored.send.step = SendStep::Repository;
+                    stored.send.session_id = None;
+                    stored.repo_path = None;
+                    stored.base_branch = None;
+                    stored.branch = None;
+                }
                 if stored.send.state == SendState::NeedsYou && p.repo_path.is_none() {
                     return to_value(&stored.send);
                 }
                 stored.board_id = p.board_id;
-                // Its agent is over: this is a new send.
-                if stored.send.state == SendState::Started {
-                    stored.send.step = SendStep::Repository;
-                    stored.send.session_id = None;
-                }
+                let another = p.repo_path.is_some()
+                    && (p.repo_path != stored.repo_path || p.base_branch != stored.base_branch);
                 if another {
                     stored.repo_path = p.repo_path.clone();
                     stored.base_branch = p.base_branch.clone();
-                    // The session that was made is for the other repository.
+                    // What was made is for the other choice.
                     stored.send.session_id = None;
+                    stored.branch = None;
                 }
                 stored
             }
@@ -415,6 +422,7 @@ impl Engine {
                     },
                     repo_path: p.repo_path.clone(),
                     base_branch: p.base_branch.clone(),
+                    branch: None,
                     starting_since: None,
                 }
             }
@@ -606,11 +614,20 @@ impl Engine {
                 "No repository was chosen. Press Remove and send it again.",
             ));
         };
+        let branch = match stored.branch.clone() {
+            Some(branch) => branch,
+            None => {
+                let branch = self.free_branch(&repo_path, &stored.send.key).await?;
+                stored.branch = Some(branch.clone());
+                self.save_send(stored)?;
+                branch
+            }
+        };
         let request: CreateSession = serde_json::from_value(json!({
             "source_item_id": item_id(&stored.send.key),
             "workspace": WorkspaceRequest::Worktree {
                 repo_path,
-                branch: None,
+                branch: Some(branch),
                 base_branch: stored.base_branch.clone(),
             },
         }))
@@ -625,6 +642,40 @@ impl Engine {
         self.sessions_create_noted(request, None, None, noted)
             .await
             .map(drop)
+    }
+
+    /// The branch the Inbox would take for the ticket, or with `-2`, `-3` ... behind it while
+    /// that branch or the folder of its worktree is there: an earlier agent of the ticket keeps
+    /// both.
+    async fn free_branch(&self, repo_path: &str, key: &str) -> Result<String, RpcError> {
+        let item = self
+            .store
+            .get_source_item(&item_id(key))
+            .map_err(store_err)?
+            .ok_or_else(|| not_found("inbox item"))?;
+        let name = git::branch_name(&item.external_id, &item.title);
+        let configured = self.store.get_repo(repo_path).ok().flatten();
+        let home = self.cfg.home.clone();
+        let root = configured.as_ref().map(|r| r.worktree_root.as_str());
+        let root = super::copies::worktree_root(root, repo_path, &home.to_string_lossy());
+        let repo = expand_tilde(repo_path, &home);
+        tokio::task::spawn_blocking(move || {
+            let git = git::Git::default();
+            let free = |branch: &String| {
+                let folder = Path::new(&root).join(branch.replace('/', "-"));
+                git.branch_tip(&repo, branch).is_none()
+                    && std::fs::symlink_metadata(folder).is_err()
+            };
+            (1..100)
+                .map(|n| match n {
+                    1 => name.clone(),
+                    _ => format!("{name}-{n}"),
+                })
+                .find(free)
+                .ok_or_else(|| conflict(format!("Every branch name for {name} is taken.")))
+        })
+        .await
+        .map_err(internal)?
     }
 
     async fn follow_start(&self, mut stored: StoredSend) -> Result<(), RpcError> {

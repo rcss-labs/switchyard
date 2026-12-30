@@ -438,15 +438,49 @@ async fn a_ticket_with_an_agent_opens_that_one() {
         for session in mine.iter().filter(|s| s["source_item_id"] == "jira:FIX-1") {
             b.set_state(session["id"].as_str().unwrap(), over);
         }
-        // Another agent. Its start fails here, as the Inbox's would: the folder of the first
-        // one is still there.
-        b.send("FIX-1").await;
-        b.settled("FIX-1").await;
+        b.sent("FIX-1").await;
         assert_eq!(b.sessions().await.len(), expected);
-        b.rig
-            .ok("boards.remove", json!({"board_id": 7, "key": "FIX-1"}))
-            .await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ticket_can_be_sent_again_after_its_agent_is_done() {
+    let mut b = boards().await;
+    let first = b.sent("FIX-1").await;
+    b.set_state(&first, SessionState::Done);
+    let first = b.rig.ok("sessions.get", json!({"id": first})).await;
+    assert!(Path::new(first["path"].as_str().unwrap()).is_dir());
+
+    // The second start fails at first, so that Retry is seen to keep the name.
+    let params =
+        json!({"board_id": 7, "key": "FIX-1", "repo_path": b.repo, "base_branch": "later"});
+    b.rig.ok("boards.send", params).await;
+    let failed = b.settled("FIX-1").await.unwrap();
+    assert_eq!(failed.state, SendState::Failed, "{failed:?}");
+    git(Path::new(&b.repo), &["branch", "later"]);
+    b.rig
+        .ok("boards.retry", json!({"board_id": 7, "key": "FIX-1"}))
+        .await;
+    let after = b.settled("FIX-1").await.unwrap();
+    assert_eq!(after.state, SendState::Started, "{after:?}");
+    let second = after.session_id.unwrap();
+    let second_session = b.rig.ok("sessions.get", json!({"id": second})).await;
+    let name = first["branch"].as_str().unwrap();
+    assert_eq!(
+        second_session["branch"],
+        format!("{name}-2"),
+        "{second_session}"
+    );
+
+    // A folder alone takes a name too.
+    b.set_state(&second, SessionState::Done);
+    let folder =
+        Path::new(second_session["path"].as_str().unwrap()).with_file_name(format!("{name}-3"));
+    std::fs::create_dir(folder).unwrap();
+    let third = b.sent("FIX-1").await;
+    let third = b.rig.ok("sessions.get", json!({"id": third})).await;
+    assert_eq!(third["branch"], format!("{name}-4"), "{third}");
+    assert_eq!(b.sessions().await.len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -616,6 +650,7 @@ fn left_at(b: &Boards, step: SendStep) {
         },
         repo_path: Some(b.repo.clone()),
         base_branch: None,
+        branch: None,
         starting_since: None,
     };
     // The send stored the ticket's item before anything else.

@@ -18,6 +18,7 @@ fn send(key: &str, board_id: u64) -> StoredSend {
         },
         repo_path: Some("/r".into()),
         base_branch: None,
+        branch: None,
         starting_since: None,
     }
 }

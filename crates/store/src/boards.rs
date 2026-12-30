@@ -14,6 +14,9 @@ pub struct StoredSend {
     pub repo_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
+    /// The branch of the agent, chosen once, so that a retry does not take another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     /// From when on a session of the ticket can be the one this send made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starting_since: Option<DateTime<Utc>>,
