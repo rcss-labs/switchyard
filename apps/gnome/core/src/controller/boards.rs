@@ -21,6 +21,26 @@ impl Controller {
         }
     }
 
+    /// Whether the boards are to be listed again. Asked before the event is applied: an agent of
+    /// a ticket counts when it appears, goes or changes state.
+    pub(super) fn moves_a_board(&self, event: &Event) -> bool {
+        let of_a_ticket = |s: &Session| {
+            s.source_item_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("jira:"))
+        };
+        let state = self.inner.state.lock().unwrap();
+        match event {
+            Event::BoardsChanged { .. } => true,
+            Event::SessionChanged(session) => {
+                of_a_ticket(session)
+                    && state.agents.get(&session.id).map(|a| a.state) != Some(session.state)
+            }
+            Event::SessionRemoved { id } => state.agents.get(id).is_some_and(of_a_ticket),
+            _ => false,
+        }
+    }
+
     pub fn load_boards(&self) {
         if !self.snapshot().has(CAPABILITY_JIRA_BOARDS) {
             return;

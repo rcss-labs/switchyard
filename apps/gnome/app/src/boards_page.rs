@@ -32,8 +32,12 @@ pub struct BoardsPage {
     refresh: gtk::Button,
     problem: gtk::Label,
     more: gtk::Label,
+    /// "Send to Agent", which stays at the left while the columns of Jira scroll sideways.
+    send_holder: gtk::Box,
     columns: gtk::Box,
-    drawn: Cell<u64>,
+    body: gtk::Box,
+    /// The board on show and what each column was built from, "Send to Agent" first.
+    drawn: RefCell<(u64, Vec<(u64, gtk::Box)>)>,
     shown: Cell<bool>,
     /// The page was just opened: the board on show is read from Jira once.
     opened: Cell<bool>,
@@ -119,10 +123,16 @@ impl BoardsPage {
         more.add_css_class("dim-label");
         root.append(&problem);
         root.append(&more);
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let send_holder = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let left = scrolled(&send_holder);
+        left.set_hexpand(false);
         let columns = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let scroller = scrolled(&columns);
         scroller.set_hscrollbar_policy(gtk::PolicyType::Automatic);
-        root.append(&scroller);
+        body.append(&left);
+        body.append(&scroller);
+        root.append(&body);
 
         let page = Rc::new_cyclic(|me| BoardsPage {
             root,
@@ -135,8 +145,10 @@ impl BoardsPage {
             refresh,
             problem,
             more,
+            send_holder,
             columns,
-            drawn: Cell::new(0),
+            body,
+            drawn: RefCell::default(),
             shown: Cell::new(false),
             opened: Cell::new(false),
             filling: Cell::new(false),
@@ -156,6 +168,7 @@ impl BoardsPage {
             if let Some((id, _)) = id {
                 page.board.set(id);
                 page.redraw();
+                page.read_from_jira();
             }
         });
         let weak = page.me.clone();
@@ -188,6 +201,14 @@ impl BoardsPage {
     #[cfg(test)]
     pub(crate) fn chooser(&self) -> Option<adw::Dialog> {
         self.chooser.borrow().upgrade()
+    }
+
+    /// The next refresh builds everything, to measure what that costs.
+    #[cfg(test)]
+    pub(crate) fn forget_drawn(&self) {
+        self.drawn.take();
+        clear_box(&self.send_holder);
+        clear_box(&self.columns);
     }
 
     #[cfg(test)]
@@ -260,7 +281,10 @@ impl BoardsPage {
         self.sprint
             .set_text(view.and_then(|v| v.sprint.as_deref()).unwrap_or_default());
         let now = chrono::Utc::now();
-        let read = view.map(|v| read_words(v.read_at, now));
+        let read = view.map(|v| match (v.read_at, &v.problem) {
+            (None, None) => "Reading the board...".to_string(),
+            _ => read_words(v.read_at, now),
+        });
         self.read.set_text(&read.unwrap_or_default());
         self.draw(state, view);
         if view.is_some() && self.opened.replace(false) {
@@ -268,54 +292,103 @@ impl BoardsPage {
         }
     }
 
-    /// Rebuilds the columns when what they show has changed; the keyboard stays where it was.
+    /// Rebuilds the columns whose content has changed and no other, so that an open menu stays;
+    /// the keyboard stays where it was.
     fn draw(&self, state: &AppState, view: Option<&BoardView>) {
-        let agent = |id: &Option<String>| id.as_ref().and_then(|id| state.agents.get(id));
-        let states: Vec<_> = view
-            .into_iter()
-            .flat_map(|v| &v.columns)
-            .flat_map(|c| &c.tickets)
-            .map(|t| agent(&t.session_id).map(|a| state_label(a.state)))
-            .collect();
-        let signature =
-            crate::ctx::signature(&(view.map(|v| (v.id, &v.columns, &v.sends)), states));
-        if self.drawn.replace(signature) == signature {
-            return;
-        }
-        let focused = self.focused_name();
-        clear_box(&self.columns);
         let Some(view) = view else {
+            if self.drawn.take().0 != 0 {
+                clear_box(&self.send_holder);
+                clear_box(&self.columns);
+            }
             return;
         };
-        self.columns.append(&self.send_column(view));
+        let sends: Vec<_> = waiting(view).collect();
+        let mut wanted = vec![crate::ctx::signature(&sends)];
+        let base = state.settings.as_ref().map(|s| &s.jira_base_url);
         for jira in &view.columns {
-            let (widget, list) = column("sy-board-column", &jira.name);
-            let shown = tickets(view, jira);
-            let urls: Vec<Option<String>> = shown
-                .iter()
-                .map(|t| link(t, state.settings.as_ref()).map(str::to_string))
+            let shown: Vec<_> = tickets(view, jira)
+                .into_iter()
+                .map(|t| {
+                    let agent = t.session_id.as_ref().and_then(|id| state.agents.get(id));
+                    (t, agent.map(|a| state_label(a.state)))
+                })
                 .collect();
-            for (ticket, url) in shown.iter().zip(&urls) {
-                list.append(&self.ticket_row(view.id, ticket, url.clone(), state));
-            }
-            list.set_visible(!shown.is_empty());
-            let weak = self.me.clone();
-            list.connect_row_activated(move |_, row| {
-                let url = usize::try_from(row.index())
-                    .ok()
-                    .and_then(|at| urls.get(at));
-                if let (Some(page), Some(Some(url))) = (weak.upgrade(), url) {
-                    page.open_url(url);
-                }
-            });
-            self.columns.append(&widget);
+            wanted.push(crate::ctx::signature(&(&jira.name, shown, base)));
         }
+        let same_board = {
+            let drawn = self.drawn.borrow();
+            drawn.0 == view.id && drawn.1.len() == wanted.len()
+        };
+        if same_board {
+            let drawn = self.drawn.borrow();
+            if drawn.1.iter().map(|(signature, _)| signature).eq(&wanted) {
+                return;
+            }
+        }
+        let focused = self.focused_name();
+        let mut old = self.drawn.take().1;
+        if !same_board {
+            old.clear();
+            clear_box(&self.send_holder);
+            clear_box(&self.columns);
+        }
+        let mut old = old.into_iter();
+        let mut before: Option<gtk::Box> = None;
+        let mut drawn = Vec::with_capacity(wanted.len());
+        for (at, signature) in wanted.into_iter().enumerate() {
+            let old = old.next();
+            let widget = match &old {
+                Some((had, widget)) if *had == signature => widget.clone(),
+                _ => {
+                    let new = match at.checked_sub(1) {
+                        None => self.send_column(view),
+                        Some(at) => self.jira_column(view, &view.columns[at], state),
+                    };
+                    let holder = match at {
+                        0 => &self.send_holder,
+                        _ => &self.columns,
+                    };
+                    if let Some((_, widget)) = &old {
+                        holder.remove(widget);
+                    }
+                    holder.insert_child_after(&new, before.as_ref());
+                    new
+                }
+            };
+            // "Send to Agent" is alone in its holder.
+            before = (at > 0).then(|| widget.clone());
+            drawn.push((signature, widget));
+        }
+        *self.drawn.borrow_mut() = (view.id, drawn);
         if let Some(name) = focused {
-            let found = crate::util::find_named(self.columns.upcast_ref(), &name);
-            if let Some(widget) = found {
+            let found = crate::util::find_named(self.body.upcast_ref(), &name);
+            if let Some(widget) = found.filter(|w| !w.has_focus()) {
                 widget.grab_focus();
             }
         }
+    }
+
+    fn jira_column(&self, view: &BoardView, jira: &BoardColumn, state: &AppState) -> gtk::Box {
+        let (widget, list) = column("sy-board-column", &jira.name);
+        let shown = tickets(view, jira);
+        let urls: Vec<Option<String>> = shown
+            .iter()
+            .map(|t| link(t, state.settings.as_ref()).map(str::to_string))
+            .collect();
+        for (ticket, url) in shown.iter().zip(&urls) {
+            list.append(&self.ticket_row(view.id, ticket, url.clone(), state));
+        }
+        list.set_visible(!shown.is_empty());
+        let weak = self.me.clone();
+        list.connect_row_activated(move |_, row| {
+            let url = usize::try_from(row.index())
+                .ok()
+                .and_then(|at| urls.get(at));
+            if let (Some(page), Some(Some(url))) = (weak.upgrade(), url) {
+                page.open_url(url);
+            }
+        });
+        widget
     }
 
     fn focused_name(&self) -> Option<String> {
@@ -323,7 +396,7 @@ impl BoardsPage {
             .root
             .root()
             .and_then(|r| gtk::prelude::RootExt::focus(&r))?;
-        if !widget.is_ancestor(&self.columns) {
+        if !widget.is_ancestor(&self.body) {
             return None;
         }
         loop {
@@ -542,39 +615,12 @@ impl BoardsPage {
         menu.set_widget_name(&format!("sy-ticket-menu-{key}"));
         let spoken = format!("Actions for {key}");
         menu.update_property(&[gtk::accessible::Property::Label(&spoken)]);
-        let popover = gtk::Popover::new();
-        let items = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        let item = |name: String, text: &str| {
-            let button = gtk::Button::with_label(text);
-            button.set_widget_name(&name);
-            button.add_css_class("flat");
-            items.append(&button);
-            button
-        };
-        let send = item(format!("sy-ticket-send-{key}"), "Send to Agent");
-        let (weak, closing, ticket) = (self.me.clone(), popover.downgrade(), key.to_string());
-        send.connect_clicked(move |_| {
-            if let Some(popover) = closing.upgrade() {
-                popover.popdown();
-            }
-            if let Some(page) = weak.upgrade() {
-                page.send(board, &ticket, None, None);
+        let (weak, key) = (self.me.clone(), key.to_string());
+        menu.set_create_popup_func(move |menu| {
+            if menu.popover().is_none() {
+                menu.set_popover(Some(&menu_items(&weak, board, &key, url.clone())));
             }
         });
-        if let Some(url) = url {
-            let open = item(format!("sy-ticket-open-{key}"), "Open in Jira");
-            let (weak, closing) = (self.me.clone(), popover.downgrade());
-            open.connect_clicked(move |_| {
-                if let Some(popover) = closing.upgrade() {
-                    popover.popdown();
-                }
-                if let Some(page) = weak.upgrade() {
-                    page.open_url(&url);
-                }
-            });
-        }
-        popover.set_child(Some(&items));
-        menu.set_popover(Some(&popover));
         menu
     }
 
@@ -585,15 +631,17 @@ impl BoardsPage {
             .and_then(|s| s.primary.as_ref())
             .map_or("", |p| p.path.as_str());
         let content = pref_page_box();
-        let fields = group("", &format!("{}: {}", send.key, cut(&send.title, 200)));
+        let what = format!("{}: {}", send.key, cut(&send.title, 200));
+        // A group reads its description as markup.
+        let fields = group("", &glib::markup_escape_text(&what));
         let repo = entry_row("Repository path", suggested);
         repo.set_widget_name("sy-board-repo");
         add_folder_button(&repo, &self.root);
         fields.add(&repo);
         if let Some(picker) = crate::dialogs::repo_picker(&state, &repo) {
-            if let Some(at) = state.repos.iter().position(|r| r.path == suggested) {
-                picker.set_selected(at as u32);
-            }
+            // Nothing is chosen unless the suggestion is one of them.
+            let at = state.repos.iter().position(|r| r.path == suggested);
+            picker.set_selected(at.map_or(gtk::INVALID_LIST_POSITION, |at| at as u32));
             fields.add(&picker);
         }
         let base = entry_row("Base branch (default: the repository's)", "");
@@ -633,6 +681,47 @@ impl BoardsPage {
         self.chooser.borrow().set(Some(&dialog.dialog));
         dialog.dialog.present(Some(&self.root));
     }
+}
+
+fn menu_items(
+    page: &std::rc::Weak<BoardsPage>,
+    board: u64,
+    key: &str,
+    url: Option<String>,
+) -> gtk::Popover {
+    let popover = gtk::Popover::new();
+    let items = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let item = |name: String, text: &str| {
+        let button = gtk::Button::with_label(text);
+        button.set_widget_name(&name);
+        button.add_css_class("flat");
+        items.append(&button);
+        button
+    };
+    let send = item(format!("sy-ticket-send-{key}"), "Send to Agent");
+    let (weak, closing, ticket) = (page.clone(), popover.downgrade(), key.to_string());
+    send.connect_clicked(move |_| {
+        if let Some(popover) = closing.upgrade() {
+            popover.popdown();
+        }
+        if let Some(page) = weak.upgrade() {
+            page.send(board, &ticket, None, None);
+        }
+    });
+    if let Some(url) = url {
+        let open = item(format!("sy-ticket-open-{key}"), "Open in Jira");
+        let (weak, closing) = (page.clone(), popover.downgrade());
+        open.connect_clicked(move |_| {
+            if let Some(popover) = closing.upgrade() {
+                popover.popdown();
+            }
+            if let Some(page) = weak.upgrade() {
+                page.open_url(&url);
+            }
+        });
+    }
+    popover.set_child(Some(&items));
+    popover
 }
 
 fn answered(ctx: &Rc<Ctx>, result: RpcResult<BoardSend>) {

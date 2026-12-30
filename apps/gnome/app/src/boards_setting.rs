@@ -144,9 +144,8 @@ impl BoardsSetting {
                         let board = chosen.iter().find(|b| b.id == id);
                         show(&row, &statuses, board.and_then(|b| b.in_progress.clone()));
                     }
-                    Err(error) => {
-                        row.set_subtitle(&gtk::glib::markup_escape_text(&error.user_message()))
-                    }
+                    // The row reads no markup.
+                    Err(error) => row.set_subtitle(&error.user_message()),
                 }
             },
         );
@@ -168,6 +167,7 @@ impl BoardsSetting {
         dialog.primary.set_widget_name("sy-boards-done");
         // Checked boards stay chosen while a search does not show them.
         let picked = Rc::new(RefCell::new(self.chosen()));
+        let before = self.chosen();
         let asked = Rc::new(Cell::new(0u32));
         let ask: Rc<dyn Fn(&str)> = {
             let (controller, picked) = (self.ctx.controller.clone(), picked.clone());
@@ -177,6 +177,7 @@ impl BoardsSetting {
                 let (controller, query) = (controller.clone(), query.to_string());
                 let (asked, picked) = (asked.clone(), picked.clone());
                 let (list, said) = (list.clone(), said.clone());
+                let before = before.clone();
                 on_main(
                     move |done| controller.available_boards(&query, done),
                     move |result: RpcResult<BoardsAvailable>| {
@@ -194,7 +195,7 @@ impl BoardsSetting {
                             (false, false) => "",
                         });
                         for board in found.boards {
-                            list.append(&check(&picked, board));
+                            list.append(&check(&picked, &before, board));
                         }
                     },
                 );
@@ -216,7 +217,16 @@ impl BoardsSetting {
     }
 }
 
-fn check(picked: &Rc<RefCell<Vec<JiraBoardChoice>>>, board: BoardInfo) -> gtk::CheckButton {
+/// A board that is checked again keeps what "In Progress" meant when the list was opened.
+fn check(
+    picked: &Rc<RefCell<Vec<JiraBoardChoice>>>,
+    before: &[JiraBoardChoice],
+    board: BoardInfo,
+) -> gtk::CheckButton {
+    let in_progress = before
+        .iter()
+        .find(|b| b.id == board.id)
+        .and_then(|b| b.in_progress.clone());
     let words = match &board.project {
         Some(project) => format!("{} ({project})", board.name),
         None => board.name.clone(),
@@ -232,7 +242,7 @@ fn check(picked: &Rc<RefCell<Vec<JiraBoardChoice>>>, board: BoardInfo) -> gtk::C
             picked.push(JiraBoardChoice {
                 id: board.id,
                 name: board.name.clone(),
-                in_progress: None,
+                in_progress: in_progress.clone(),
             });
         }
     });
