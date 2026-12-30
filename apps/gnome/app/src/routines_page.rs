@@ -18,9 +18,18 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 use switchyard_proto::*;
 
-/// "Approve" waits this long after a proposal first showed or changed, so that a click meant for
-/// what was there before does not approve it.
-const APPROVE_WAITS: Duration = Duration::from_secs(1);
+/// "Approve" and "Reject" wait this long after a proposal first showed, changed or moved, so that
+/// a click meant for what was there before does not answer it.
+const ANSWER_WAITS: Duration = Duration::from_secs(1);
+
+/// A proposal as its card shows it.
+struct Held {
+    proposal: RoutineProposal,
+    rows: Vec<Row>,
+    /// Its time as Core wrote it.
+    at: String,
+    since: Instant,
+}
 
 pub struct RoutinesPage {
     pub root: gtk::Box,
@@ -32,7 +41,9 @@ pub struct RoutinesPage {
     none: gtk::Label,
     rows: Rows,
     /// The proposals on screen, by routine: a button sends what its card showed.
-    shown: RefCell<HashMap<String, (RoutineProposal, String, Instant)>>,
+    shown: RefCell<HashMap<String, Held>>,
+    /// The routines and their proposals, in order: a change of these moves the cards.
+    order: RefCell<Vec<(String, Option<String>)>>,
     /// The routine that a notice asked for, until its card is there.
     wanted: RefCell<Option<String>>,
     dialog: RefCell<glib::WeakRef<adw::Dialog>>,
@@ -62,6 +73,7 @@ struct Card {
     proposal: Vec<Row>,
     busy: bool,
     can_approve: bool,
+    can_reject: bool,
     /// Why the connections of the proposal cannot be named.
     unread: Option<String>,
 }
@@ -113,6 +125,7 @@ impl RoutinesPage {
             none,
             rows,
             shown: RefCell::default(),
+            order: RefCell::default(),
             wanted: RefCell::default(),
             dialog: RefCell::default(),
             me: me.clone(),
@@ -164,6 +177,16 @@ impl RoutinesPage {
         let empty = part.list.as_ref().is_some_and(|l| l.is_empty());
         self.none.set_visible(empty && part.error.is_none());
         let now = Utc::now();
+        let order: Vec<(String, Option<String>)> = part
+            .list
+            .iter()
+            .flat_map(|l| l.iter())
+            .map(|r| (r.id.clone(), part.proposal_at.get(&r.id).cloned()))
+            .collect();
+        if *self.order.borrow() != order {
+            self.shown.borrow_mut().clear();
+            self.order.replace(order);
+        }
         let list = part.list.iter().flat_map(|l| l.iter());
         let cards: Vec<(String, Card)> = list
             .map(|routine| (routine.id.clone(), self.card_of(state, routine, now)))
@@ -223,10 +246,9 @@ impl RoutinesPage {
             .proposal
             .as_ref()
             .is_some_and(|p| !p.routine.connections.is_empty());
-        let can_approve = routine.proposal.as_ref().is_some_and(|p| {
+        let settled = routine.proposal.as_ref().is_some_and(|p| {
             let at = part.proposal_at.get(&routine.id);
-            let settled = at.is_some_and(|at| self.settled(&routine.id, p, at));
-            settled && (p.routine.connections.is_empty() || saved.is_some())
+            at.is_some_and(|at| self.settled(&routine.id, p, &proposal, at))
         });
         Card {
             status: status_words(routine, now),
@@ -245,7 +267,8 @@ impl RoutinesPage {
             problem: part.problems.get(&routine.id).map(|p| shown(p)),
             proposal,
             busy: part.busy.contains(&routine.id),
-            can_approve,
+            can_approve: settled && (!needs || saved.is_some()),
+            can_reject: settled,
             unread: part
                 .saved_error
                 .as_ref()
@@ -255,20 +278,34 @@ impl RoutinesPage {
         }
     }
 
-    /// True once this very proposal was on screen long enough; draws again when it has been.
-    fn settled(self: &Rc<Self>, id: &str, proposal: &RoutineProposal, at: &str) -> bool {
+    /// True once this very proposal, in these words, was on screen long enough; draws again when
+    /// it has been.
+    fn settled(
+        self: &Rc<Self>,
+        id: &str,
+        proposal: &RoutineProposal,
+        rows: &[Row],
+        at: &str,
+    ) -> bool {
         // What is not on screen has not been looked at.
         if !self.root.is_mapped() {
             return false;
         }
         let mut held = self.shown.borrow_mut();
         match held.get(id) {
-            Some((before, _, since)) if before == proposal => since.elapsed() >= APPROVE_WAITS,
+            Some(before) if before.proposal == *proposal && before.rows == rows => {
+                before.since.elapsed() >= ANSWER_WAITS
+            }
             _ => {
-                let kept = (proposal.clone(), at.to_string(), Instant::now());
+                let kept = Held {
+                    proposal: proposal.clone(),
+                    rows: rows.to_vec(),
+                    at: at.to_string(),
+                    since: Instant::now(),
+                };
                 held.insert(id.to_string(), kept);
                 let weak = self.me.clone();
-                glib::timeout_add_local_once(APPROVE_WAITS, move || {
+                glib::timeout_add_local_once(ANSWER_WAITS, move || {
                     if let Some(page) = weak.upgrade() {
                         page.refresh(&page.ctx.controller.snapshot());
                     }
@@ -452,7 +489,7 @@ impl RoutinesPage {
         let actions = wrap_box(6, 4);
         actions.set_halign(gtk::Align::End);
         let reject = self.action("Reject", "reject", id, &name);
-        reject.set_sensitive(!card.busy);
+        reject.set_sensitive(!card.busy && card.can_reject);
         actions.append(&reject);
         let approve = self.action("Approve", "approve", id, &name);
         approve.set_sensitive(!card.busy && card.can_approve);
@@ -488,12 +525,14 @@ impl RoutinesPage {
             "delete" => self.ask_delete(&state, routine),
             // What the card showed is answered, not what Core has by now.
             "approve" | "reject" => {
-                let held = self.shown.borrow().get(id).cloned();
-                let Some((_, at, since)) = held else {
+                let held = self.shown.borrow().get(id).map(|h| (h.at.clone(), h.since));
+                let Some((at, since)) = held else {
                     return;
                 };
+                if since.elapsed() < ANSWER_WAITS {
+                    return;
+                }
                 let method = match word {
-                    "approve" if since.elapsed() < APPROVE_WAITS => return,
                     "approve" => METHOD_ROUTINES_APPROVE,
                     _ => METHOD_ROUTINES_REJECT,
                 };

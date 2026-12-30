@@ -424,6 +424,14 @@ impl ServersTab {
             problem.set_widget_name("sy-server-problem");
             root.append(&problem);
         }
+        // Lent to this agent: its key, its password and the rest belong to Settings.
+        if server.saved {
+            let words = "Saved in Settings, Connections. Change it there.";
+            let lent = text(words, "sy-conn-quiet caption");
+            lent.set_widget_name("sy-server-lent");
+            root.append(&lent);
+            return root;
+        }
         let rdp = server.protocol == PROTOCOL_RDP;
         if rdp && !card.rdp_program {
             let none = text(servers::NO_RDP_PROGRAM, "sy-conn-problem");

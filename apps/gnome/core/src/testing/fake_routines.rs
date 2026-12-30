@@ -14,6 +14,8 @@ pub struct FakeRoutines {
     pub runs: BTreeMap<String, Vec<RoutineRun>>,
     /// What the next `routines.save` is refused with.
     pub refuse_save: Option<String>,
+    /// What the next `routines.run_now` is refused with, as a conflict.
+    pub refuse_run: Option<String>,
     /// How `routines.list` writes the time of every proposal, where a test wants Core's own text.
     pub at_text: Option<String>,
     /// What `routines.problem` says. `Some(None)`: nothing is wrong. `None`: an older Core
@@ -137,7 +139,11 @@ impl FakeRoutines {
             .ok_or_else(unknown)?;
         match name {
             METHOD_ROUTINES_ENABLE => self.list[at].enabled = params["on"] == true,
-            METHOD_ROUTINES_RUN_NOW => {}
+            METHOD_ROUTINES_RUN_NOW => {
+                if let Some(sentence) = self.refuse_run.take() {
+                    return Err((error_code::CONFLICT, sentence));
+                }
+            }
             METHOD_ROUTINES_DELETE => {
                 self.list.remove(at);
             }
