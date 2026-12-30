@@ -67,6 +67,11 @@ pub const DETAIL_OPEN: &str = "open";
 
 /// The most servers one agent has.
 pub const MAX_SERVERS: usize = 20;
+/// The most connections saved in Settings.
+pub const MAX_SAVED_SERVERS: usize = 100;
+/// Where a session id goes, for the connections saved in Settings: in the environment of the
+/// `yard` of a "Try", and as the first part of their key store entries. No session has this id.
+pub const SAVED_OWNER: &str = "saved";
 /// In bytes.
 pub const MAX_SECRET: usize = 8192;
 
@@ -136,6 +141,10 @@ pub struct Server {
     pub hide: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<Access>,
+    /// In `servers.list` only: it is saved in Settings and lent to this agent, and is changed
+    /// there. Never stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saved: bool,
 }
 
 /// What `servers.save` takes of a server.

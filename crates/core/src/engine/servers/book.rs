@@ -769,6 +769,7 @@ fn new_server(id: &str, input: &ServerInput) -> Stored {
             limits: None,
             hide: Vec::new(),
             access: None,
+            saved: false,
         },
         accepted: None,
         offered: None,

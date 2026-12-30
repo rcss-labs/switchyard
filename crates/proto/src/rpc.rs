@@ -142,6 +142,9 @@ pub enum Event {
     ServersChanged {
         session_id: String,
     },
+    /// A connection saved in Settings changed; clients that show them call `saved_servers.list`
+    /// again.
+    SavedServersChanged {},
     /// An entry of `connectors.list` changed; clients re-list.
     ConnectorsChanged {},
     /// Skills, plugins or marketplaces changed; clients re-list.
@@ -311,6 +314,8 @@ pub const CAPABILITY_YUMDRAKE: &str = "yumdrake";
 pub const CAPABILITY_AWS_INBOX: &str = "aws_inbox";
 /// `servers.*`, the event `servers_changed` and the notice `server_needs_you`.
 pub const CAPABILITY_SERVERS: &str = "servers";
+/// `saved_servers.*`, the event `saved_servers_changed` and `Server.saved`.
+pub const CAPABILITY_SAVED_SERVERS: &str = "saved_servers";
 // Calendar and held notifications
 /// `calendar.*`, the setting `calendar` and the event `calendar_changed`.
 pub const CAPABILITY_CALENDAR: &str = "calendar";
@@ -337,6 +342,13 @@ pub mod method {
     pub const SERVERS_SECRET: &str = "servers.secret";
     pub const SERVERS_HOST_KEY: &str = "servers.host_key";
     pub const SERVERS_RESULT: &str = "servers.result";
+
+    /// The connections saved in Settings. Each answers with the whole list, as `servers.*` does.
+    pub const SAVED_SERVERS_LIST: &str = "saved_servers.list";
+    pub const SAVED_SERVERS_SAVE: &str = "saved_servers.save";
+    pub const SAVED_SERVERS_REMOVE: &str = "saved_servers.remove";
+    pub const SAVED_SERVERS_ACCEPT_KEY: &str = "saved_servers.accept_key";
+    pub const SAVED_SERVERS_TRY: &str = "saved_servers.try";
 
     pub const TELEMETRY_STATUS: &str = "telemetry.status";
     pub const TELEMETRY_PREVIEW: &str = "telemetry.preview";
