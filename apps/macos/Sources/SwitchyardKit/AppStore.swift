@@ -810,13 +810,17 @@ public final class AppStore {
         if !knowsYumdrake && !aws.supported { return "Turn on Jira, GitHub or Slack in Settings and the items assigned to you will show up here." }
         let names = ["Jira", "GitHub", "Slack"] + (knowsYumdrake ? ["Yumdrake"] : []) + (aws.supported ? ["AWS"] : [])
         let what = ["assigned tickets", "review requests", "marked Slack messages"]
-            + (knowsYumdrake ? ["your failed runs"] : []) + (aws.supported ? ["alarms", "unusual costs"] : [])
+            + (knowsYumdrake ? [yumdrakeWords(own: "your failed runs", everyone: "failed runs")] : []) + (aws.supported ? ["alarms", "unusual costs"] : [])
         return "Enable \(Self.joined(names, "or")) in Settings to see \(Self.joined(what, "and")) here."
     }
     public var emptyInboxWords: String {
         let what = ["New tickets", "pull requests", "marked Slack messages"]
-            + (knowsYumdrake ? ["your failed Yumdrake runs"] : []) + (aws.supported ? ["AWS alarms and unusual costs"] : [])
+            + (knowsYumdrake ? [yumdrakeWords(own: "your failed Yumdrake runs", everyone: "failed Yumdrake runs")] : []) + (aws.supported ? ["AWS alarms and unusual costs"] : [])
         return "\(Self.joined(what, "and")) appear here after the next poll (every \(settings.pollIntervalSeconds) seconds)."
+    }
+    /// The Yumdrake words name whose runs are listed: only the owner's, or those of everybody once the setting is on.
+    private func yumdrakeWords(own: String, everyone: String) -> String {
+        settings.yumdrakeEveryone == true ? everyone : own
     }
     /// "a, b and c"
     private static func joined(_ words: [String], _ last: String) -> String {

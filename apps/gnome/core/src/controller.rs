@@ -60,10 +60,12 @@ const MAX_HISTORY_DAYS: u32 = 366;
 /// such setting, and decoding fills the default in.
 fn apply_settings(state: &mut AppState, answer: Value) -> Result<(), String> {
     let known = answer.get("remote_control").is_some();
+    let runs_known = answer.get("yumdrake_everyone").is_some();
     let (settings, unnamed) = agent_kinds::settings(answer).map_err(|e| e.to_string())?;
     state.kind_defaults.settings = unnamed;
     state.settings = Some(settings);
     state.remote_control_known = known;
+    state.yumdrake_everyone_known = runs_known;
     Ok(())
 }
 

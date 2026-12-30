@@ -12,6 +12,8 @@ SettingsPane {
     draftFrom: (settings) => {
         const draft = { enabled_sources: (settings.enabled_sources || []).slice(), jira_jql: settings.jira_jql || "",
                         slack_trigger_emoji: settings.slack_trigger_emoji || "" }
+        // A Core without the choice of whose failures is sent nothing of it.
+        if (settings.yumdrake_everyone !== undefined) draft.yumdrake_everyone = settings.yumdrake_everyone
         // A Core without AWS is sent nothing of it.
         if (app.connectors.aws) draft.aws = app.connectors.awsSetting(settings.aws || {})
         if (app.boards.supported) draft.jira_boards = JSON.parse(JSON.stringify(settings.jira_boards || []))
@@ -25,6 +27,7 @@ SettingsPane {
         yumdrake.checked = enabled.indexOf("yumdrake") >= 0
         if (jql.text !== draft.jira_jql) { jql.text = draft.jira_jql; jql.cursorPosition = 0 }
         if (emoji.text !== draft.slack_trigger_emoji) emoji.text = draft.slack_trigger_emoji
+        whoseRow.everyone = draft.yumdrake_everyone
         awsCard.fill(draft.aws)
         boards.fill(draft.jira_boards)
     }
@@ -34,6 +37,7 @@ SettingsPane {
         const enabled = before.filter(s => on[s] !== false)
         for (const s in on) if (on[s] && enabled.indexOf(s) < 0) enabled.push(s)
         const out = { enabled_sources: enabled, jira_jql: jql.text, slack_trigger_emoji: emoji.text }
+        if (whoseRow.everyone !== undefined) out.yumdrake_everyone = whoseRow.everyone
         if (app.connectors.aws && (shownAs ? shownAs.aws !== undefined : awsCard.filled)) out.aws = awsCard.draft
         if (app.boards.supported && (shownAs ? shownAs.jira_boards !== undefined : boards.filled)) out.jira_boards = boards.chosen
         return out
@@ -127,6 +131,23 @@ SettingsPane {
         visible: info.loaded === true
         readonly property bool cliMissing: (app.connectors.cards["yumdrake_agents"] || {}).cliMissing === true
         SwitchRow { id: yumdrake; switchName: "sourceSwitch-yumdrake"; label: "Failed runs in the Inbox" }
+        SettingRow {
+            id: whoseRow
+            /// The choice as the pane holds it; undefined for a Core without it.
+            property var everyone: undefined
+            visible: everyone !== undefined
+            label: "Whose failures"
+            below: true
+            Segments {
+                prefix: "yumdrakeWhose-"
+                enabled: yumdrake.checked
+                opacity: enabled ? 1 : 0.5
+                Accessible.name: "Whose failures"
+                options: [{ id: "mine", label: "Only my failures" }, { id: "all", label: "Failures from all users" }]
+                current: whoseRow.everyone ? "all" : "mine"
+                onPicked: (id) => whoseRow.everyone = id === "all"
+            }
+        }
         ColumnLayout {
             visible: yumdrakeCard.cliMissing
             Layout.fillWidth: true

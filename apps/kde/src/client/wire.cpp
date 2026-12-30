@@ -545,6 +545,7 @@ Settings Settings::fromJson(const QJsonObject &o)
     s.suggestWorkspace = flag(o, "suggest_workspace", s.suggestWorkspace);
     if (o.value("remote_control").isBool()) s.remoteControl = o.value("remote_control").toBool();
     text("yumdrake_url", s.yumdrakeUrl);
+    if (o.value("yumdrake_everyone").isBool()) s.yumdrakeEveryone = o.value("yumdrake_everyone").toBool();
     if (o.value("teach_open_agents").isBool()) s.teachOpenAgents = o.value("teach_open_agents").toBool();
     if (o.value("on_limit").isObject()) s.onLimit = OnLimit::fromJson(o.value("on_limit").toObject());
     if (o.value("launcher").isObject()) {
@@ -569,6 +570,7 @@ QJsonObject Settings::toJson() const
     if (onLimit) out.insert("on_limit", onLimit->toJson());
     if (remoteControl) out.insert("remote_control", *remoteControl);
     if (!yumdrakeUrl.isEmpty() || received.contains("yumdrake_url")) out.insert("yumdrake_url", yumdrakeUrl);
+    if (yumdrakeEveryone) out.insert("yumdrake_everyone", *yumdrakeEveryone);
     if (teachOpenAgents) out.insert("teach_open_agents", *teachOpenAgents);
     if (launcher) {
         QJsonObject l = received.value("launcher").toObject();

@@ -173,6 +173,8 @@ pub struct FakeData {
     pub docker: FakeDocker,
     /// `settings.get` answers like a Core that predates `remote_control`: without the field.
     pub settings_without_remote_control: bool,
+    /// `settings.get` answers like a Core that predates `yumdrake_everyone`: without the field.
+    pub settings_without_yumdrake_everyone: bool,
     /// False makes `tool_files.*` answer method-not-found.
     pub tool_files_supported: bool,
     pub tool_files: Vec<super::FakeToolFile>,
@@ -302,6 +304,7 @@ impl Default for FakeData {
             machine: Insight::Empty,
             docker: FakeDocker::Absent,
             settings_without_remote_control: false,
+            settings_without_yumdrake_everyone: false,
             tool_files_supported: true,
             workers_supported: true,
             answers_supported: true,
@@ -1768,6 +1771,11 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             if data.settings_without_remote_control {
                 if let Some(map) = answer.as_object_mut() {
                     map.remove("remote_control");
+                }
+            }
+            if data.settings_without_yumdrake_everyone {
+                if let Some(map) = answer.as_object_mut() {
+                    map.remove("yumdrake_everyone");
                 }
             }
             if let Some(word) = &data.kinds.default_agent {

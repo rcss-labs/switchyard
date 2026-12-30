@@ -292,6 +292,13 @@ impl Rig {
         store.list_source_items().unwrap()
     }
 
+    async fn everyone(&mut self, on: bool) -> Value {
+        let mut settings = self.ok("settings.get", Value::Null).await;
+        settings["yumdrake_everyone"] = on.into();
+        self.ok("settings.save", json!({"settings": settings}))
+            .await
+    }
+
     async fn enabled(&mut self, sources: Value) {
         let mut settings = self.ok("settings.get", Value::Null).await;
         settings["enabled_sources"] = sources;
@@ -856,4 +863,119 @@ async fn a_run_deleted_in_yumdrake_leaves_the_inbox() {
         !asked.iter().any(|path| path.starts_with("runs/")),
         "{asked:?}"
     );
+}
+
+/// A failure of somebody else that ended `minutes` from now.
+fn failed_in(number: i64, by: i64, minutes: i64) -> Value {
+    let mut run = failed(number, by);
+    let at = Utc::now() + chrono::TimeDelta::minutes(minutes);
+    run["finished_at"] = at.to_rfc3339_opts(SecondsFormat::Secs, true).into();
+    run["requested_by_name"] = "Bo Example".into();
+    run
+}
+
+#[tokio::test]
+async fn failures_of_everybody_come_from_the_moment_it_is_switched_on() {
+    let mut rig = rig().await;
+    rig.runs(vec![failed_in(3, 9, -10), failed(2, 7)]);
+    rig.poll().await;
+    assert_eq!(rig.listed().await, [2], "only mine until it is switched on");
+
+    rig.everyone(true).await;
+    // One that began before and failed after is a new failure.
+    let mut began_before = failed_in(4, 9, 1);
+    began_before["created_at"] = "2020-01-01T00:00:00Z".into();
+    began_before["environment"] = "qa".into();
+    rig.runs(vec![began_before, failed_in(3, 9, -10), failed(2, 7)]);
+    rig.poll().await;
+    rig.poll().await;
+    assert_eq!(rig.listed().await, [2, 4], "no history, and each once");
+
+    let items = rig.list().await;
+    let of = |number: &str| {
+        let ends = |i: &&Value| i["external_id"].as_str().unwrap().ends_with(number);
+        items.iter().find(ends).unwrap().clone()
+    };
+    assert!(of("/4").to_string().contains("Bo Example"), "{}", of("/4"));
+    assert!(!of("/2").to_string().contains("Bo Example"));
+    let opened = rig.ok("inbox.open", json!({"id": of("/4")["id"]})).await;
+    assert!(opened.get("detail_error").is_none(), "{opened}");
+}
+
+#[tokio::test]
+async fn switched_off_it_keeps_what_is_there_and_brings_nothing_new() {
+    let mut rig = rig().await;
+    rig.everyone(true).await;
+    let first = failed_in(3, 9, 1);
+    rig.runs(vec![first.clone()]);
+    rig.poll().await;
+    rig.everyone(false).await;
+    let mut other_job = failed_in(5, 9, 2);
+    other_job["environment"] = "qa".into();
+    rig.runs(vec![other_job.clone(), first.clone()]);
+    rig.poll().await;
+    assert_eq!(rig.listed().await, [3]);
+
+    // What is there is still settled when it is fixed.
+    rig.runs(vec![succeeded(6, 8), other_job, first]);
+    rig.poll().await;
+    assert!(rig.listed().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_newer_failure_replaces_only_one_of_the_same_person() {
+    let mut rig = rig().await;
+    rig.everyone(true).await;
+    rig.runs(vec![
+        failed_in(6, 9, 1),
+        failed_in(5, 8, 1),
+        failed_in(4, 9, 1),
+        failed(3, 7),
+    ]);
+    rig.poll().await;
+    assert_eq!(rig.listed().await, [3, 5, 6]);
+}
+
+#[tokio::test]
+async fn a_failure_that_is_not_listed_replaces_none() {
+    let mut rig = rig().await;
+    rig.everyone(true).await;
+    let first = failed_in(3, 9, 1);
+    rig.runs(vec![first.clone()]);
+    rig.poll().await;
+    rig.everyone(false).await;
+    rig.runs(vec![failed_in(5, 9, 2), first]);
+    rig.poll().await;
+    assert_eq!(rig.listed().await, [3], "else the failure is lost");
+}
+
+#[tokio::test]
+async fn another_login_starts_the_moment_anew() {
+    let mut rig = rig().await;
+    let on = rig.everyone(true).await["yumdrake_everyone_since"].clone();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    rig.connect("yumdrake.test", TOKEN).await;
+    let since = rig.ok("settings.get", Value::Null).await["yumdrake_everyone_since"].clone();
+    assert_eq!(since, on, "the same login again");
+    // Else all that failed for others in the last days would come at once.
+    rig.connect("yumdrake.test", OTHER).await;
+    let other_user = rig.ok("settings.get", Value::Null).await["yumdrake_everyone_since"].clone();
+    assert!(other_user.as_str() > on.as_str(), "{other_user} {on}");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    rig.connect("other.test", OTHER).await;
+    let moved = rig.ok("settings.get", Value::Null).await["yumdrake_everyone_since"].clone();
+    assert!(moved.as_str() > other_user.as_str(), "{moved}");
+}
+
+#[tokio::test]
+async fn the_moment_is_cores_own_and_stays_until_it_is_switched_off() {
+    let mut rig = rig().await;
+    let on = rig.everyone(true).await["yumdrake_everyone_since"].clone();
+    assert!(on.is_string(), "{on}");
+    let mut settings = rig.ok("settings.get", Value::Null).await;
+    settings["yumdrake_everyone_since"] = "2020-01-01T00:00:00Z".into();
+    let saved = rig.ok("settings.save", json!({"settings": settings})).await;
+    assert_eq!(saved["yumdrake_everyone_since"], on);
+    let off = rig.everyone(false).await;
+    assert!(off.get("yumdrake_everyone_since").is_none(), "{off}");
 }

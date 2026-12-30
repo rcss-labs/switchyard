@@ -1023,6 +1023,11 @@ pub struct Settings {
     pub yumdrake_url: String,
     /// The Jira boards shown on the page "Jira boards". Empty: no page.
     pub jira_boards: Vec<crate::boards::JiraBoardChoice>,
+    /// Whether the Inbox has the failed runs of everybody, not only the owner's.
+    pub yumdrake_everyone: bool,
+    /// Since when it has. Core's own: what a client sends is not kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yumdrake_everyone_since: Option<DateTime<Utc>>,
     pub enabled_sources: Vec<SourceKind>,
     pub default_agent: AgentKind,
     pub scratch_root: String,
@@ -1168,6 +1173,8 @@ impl Default for Settings {
             slack_trigger_emoji: "robot_face".into(),
             yumdrake_url: String::new(),
             jira_boards: Vec::new(),
+            yumdrake_everyone: false,
+            yumdrake_everyone_since: None,
             enabled_sources: Vec::new(),
             default_agent: AgentKind::Claude,
             scratch_root: "~/switchyard/scratch".into(),

@@ -1,4 +1,4 @@
-//! Yumdrake intake: the owner's failed deploy runs, and what a later run does to them.
+//! Yumdrake intake: failed deploy runs, and what a later run does to them.
 //! Every text of a run comes from outside and is plain text, never Markdown.
 
 use crate::error::IntakeError;
@@ -36,13 +36,35 @@ pub struct Run {
     pub job_name: String,
     pub environment: String,
     pub state: String,
+    /// 0 when it names nobody.
     pub requested_by: i64,
+    pub requested_by_name: String,
     pub via: String,
+    pub schedule_name: String,
+    pub trigger_name: String,
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
+    pub state_changed_at: Option<DateTime<Utc>>,
     pub services: Vec<RunService>,
     pub failures: Vec<RunFailure>,
+}
+
+impl Run {
+    /// When it came to the state it is in, as far as is known.
+    pub fn ended(&self) -> DateTime<Utc> {
+        self.finished_at
+            .or(self.state_changed_at)
+            .unwrap_or(self.created_at)
+    }
+
+    /// The person who started it, for a run that is not the owner's.
+    fn person(&self) -> &str {
+        match self.requested_by_name.as_str() {
+            "" => "somebody else",
+            name => name,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -70,10 +92,11 @@ pub enum HandoffGap {
     Failed(String),
 }
 
-/// Whether `later` leaves nothing to do about the failed run `earlier` of `owner`.
-pub fn settles(later: &Run, earlier: &Run, owner: i64) -> bool {
+/// Whether `later` leaves nothing to do about the failed run `earlier`, which `person` started
+/// (0: nobody is named).
+pub fn settles(later: &Run, earlier: &Run, person: i64) -> bool {
     let succeeded = later.state == "succeeded";
-    let own = later.requested_by == owner;
+    let own = person > 0 && later.requested_by == person;
     if later.kind != "deploy"
         || later.number <= earlier.number
         || later.job_id != earlier.job_id
@@ -93,7 +116,7 @@ pub fn settles(later: &Run, earlier: &Run, owner: i64) -> bool {
     let covers = unfinished
         .iter()
         .all(|service| later.services.iter().any(|l| l.service == service.service));
-    // A newer failure of the owner's takes the older one's place in the Inbox. One that needs
+    // A newer failure of the same person takes the older one's place in the Inbox. One that needs
     // reconciliation may still end as cancelled, with nothing deployed, so it hides nothing yet.
     let failed = matches!(later.state.as_str(), "failed" | "partially_succeeded");
     covers && (succeeded || (own && failed))
@@ -256,7 +279,7 @@ impl YumdrakeSource {
         format!("{}/runs/{number}", self.server)
     }
 
-    /// Whose runs are listed.
+    /// Whose login it is.
     pub fn user_id(&self) -> i64 {
         self.user_id
     }
@@ -266,6 +289,10 @@ impl YumdrakeSource {
         parse_external_id(&item.external_id)
             .filter(|(host, user, _)| host == host_of(&self.server) && *user == self.user_id)
             .map(|(_, _, number)| number)
+    }
+
+    fn is_own(&self, run: &Run) -> bool {
+        self.user_id > 0 && run.requested_by == self.user_id
     }
 
     /// The item of a run, with what a row of the list shows of it.
@@ -288,7 +315,7 @@ impl YumdrakeSource {
             changes: Vec::new(),
             session_id: None,
             updated_at: run.finished_at.unwrap_or(run.created_at),
-            detail: Some(summary(run)),
+            detail: Some(summary(run, self.is_own(run))),
         }
     }
 }
@@ -299,11 +326,11 @@ impl Source for YumdrakeSource {
         SourceKind::Yumdrake
     }
 
+    /// The owner's own runs. Core does not ask this way: which runs of others belong in the
+    /// Inbox depends on its settings and on what is stored.
     async fn poll(&self) -> Result<Vec<SourceItem>, IntakeError> {
         let runs = self.runs(&FAILED_STATES).await?;
-        let own = runs
-            .iter()
-            .filter(|run| self.user_id > 0 && run.requested_by == self.user_id);
+        let own = runs.iter().filter(|run| self.is_own(run));
         Ok(own.map(|run| self.item(run)).collect())
     }
 
@@ -313,12 +340,12 @@ impl Source for YumdrakeSource {
             IntakeError::Invalid(format!("item {} is of another Yumdrake login", item.id))
         })?;
         let run = self.run(number).await?;
-        if run.number != number || run.requested_by != self.user_id {
+        if run.number != number {
             return Err(not_understood("it is not the run that was asked for"));
         }
         let found = self.item(&run);
-        let mut detail = summary(&run);
-        detail.facts = facts(&run);
+        let mut detail = summary(&run, self.is_own(&run));
+        detail.facts = facts(&run, self.is_own(&run));
         detail.sections = failed(&run).into_iter().collect();
         // So that a later poll, which brings the summary only, keeps what was read.
         detail.fetched_at = Some(Utc::now());
@@ -393,10 +420,14 @@ fn read_run(found: &Value) -> Option<Run> {
         environment: line(&found["environment"]),
         state: line(&found["state"]),
         requested_by: found["requested_by"].as_i64().unwrap_or(0),
+        requested_by_name: line(&found["requested_by_name"]),
         via: line(&found["via"]),
+        schedule_name: line(&found["schedule_name"]),
+        trigger_name: line(&found["trigger_name"]),
         created_at: time(&found["created_at"]).unwrap_or_default(),
         started_at: time(&found["started_at"]),
         finished_at: time(&found["finished_at"]),
+        state_changed_at: time(&found["state_changed_at"]),
         services,
         failures,
     })
@@ -480,7 +511,7 @@ fn chip(run: &Run) -> ItemChip {
 }
 
 /// What is shown of a run before it is opened.
-fn summary(run: &Run) -> ItemDetail {
+fn summary(run: &Run, own: bool) -> ItemDetail {
     let kind = if run.kind == "restore" {
         "Restore"
     } else {
@@ -495,24 +526,32 @@ fn summary(run: &Run) -> ItemDetail {
         "run-job" => " by another run",
         _ => "",
     };
+    let who = if own { "you" } else { run.person() };
     let mut parts = vec![
         format!("Run {}", run.number),
-        format!("started by you{how}"),
+        format!("started by {who}{how}"),
     ];
     match versions(run)[..] {
         [] => {}
         [one] => parts.push(format!("version {one}")),
         ref several => parts.push(format!("versions {}", several.join(", "))),
     }
+    let mut chips = vec![chip(run)];
+    if !own {
+        chips.push(ItemChip {
+            text: run.person().into(),
+            tone: Tone::Neutral,
+        });
+    }
     ItemDetail {
         type_label: kind.into(),
         subtitle: Some(parts.join(" · ")),
-        chips: vec![chip(run)],
+        chips,
         ..Default::default()
     }
 }
 
-fn facts(run: &Run) -> Vec<ItemFact> {
+fn facts(run: &Run, own: bool) -> Vec<ItemFact> {
     let at = |time: DateTime<Utc>| time.format("%-d %b %Y, %H:%M UTC").to_string();
     let via = match run.via.as_str() {
         "web" => "Web",
@@ -523,11 +562,18 @@ fn facts(run: &Run) -> Vec<ItemFact> {
         "run-job" => "Another run",
         other => other,
     };
+    let started_by = match (own, via) {
+        (true, via) => via.to_string(),
+        (false, "") => run.person().to_string(),
+        (false, via) => format!("{}, {via}", run.person()),
+    };
     let all = [
         ("Run", run.number.to_string()),
         ("Environment", run.environment.clone()),
         ("Versions", versions(run).join(", ")),
-        ("Started by", via.to_string()),
+        ("Started by", started_by),
+        ("Schedule", run.schedule_name.clone()),
+        ("Trigger", run.trigger_name.clone()),
         match run.started_at {
             Some(started) => ("Started", at(started)),
             None => ("Created", at(run.created_at)),
@@ -856,18 +902,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_answer_about_another_run_or_person_is_not_shown() {
-        for answer in [row(12, 1, "failed"), row(13, 2, "failed")] {
-            let fake = Arc::new(FakeHttp::new(move |request| {
-                match request.url.ends_with("/api/v1/runs/12") {
-                    true => HttpResponse::json(200, &answer),
-                    false => page(vec![row(12, 2, "failed")], None),
-                }
-            }));
-            let source = source(&fake);
-            let item = source.poll().await.unwrap().remove(0);
-            assert!(source.detail(&item).await.is_err());
-        }
+    async fn an_answer_about_another_run_is_not_shown() {
+        let fake = Arc::new(FakeHttp::new(move |request| {
+            match request.url.ends_with("/api/v1/runs/12") {
+                true => HttpResponse::json(200, &row(13, 2, "failed")),
+                false => page(vec![row(12, 2, "failed")], None),
+            }
+        }));
+        let source = source(&fake);
+        let item = source.poll().await.unwrap().remove(0);
+        assert!(source.detail(&item).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_run_of_somebody_else_says_whose_it_is() {
+        let mut answer = row(12, 1, "failed");
+        answer["requested_by_name"] = json!("Bo Example");
+        answer["via"] = json!("schedule");
+        answer["schedule_name"] = json!("nightly");
+        let fake = Arc::new(FakeHttp::new(move |_| HttpResponse::json(200, &answer)));
+        let source = source(&fake);
+        let item = source.item(&source.run(12).await.unwrap());
+        assert_eq!(item.external_id, "yum.example.com/2/12");
+        let detail = item.detail.as_ref().unwrap();
+        assert_eq!(
+            detail.subtitle.as_deref(),
+            Some("Run 12 · started by Bo Example by a schedule · version 1.4.2")
+        );
+        assert_eq!(detail.chips[1].text, "Bo Example");
+        let read = source.detail(&item).await.unwrap().detail.unwrap();
+        let said = |label: &str| {
+            let found = read.facts.iter().find(|f| f.label == label);
+            found.map(|f| f.text.as_str())
+        };
+        assert_eq!(said("Started by"), Some("Bo Example, Schedule"));
+        assert_eq!(said("Schedule"), Some("nightly"));
     }
 
     #[tokio::test]
@@ -1055,6 +1124,10 @@ mod tests {
         ] {
             assert_eq!(settles(&newer, older, 2), expected, "{name}");
         }
+        // Two runs that name nobody are not of the same person.
+        let nobodys = with(run(10), BAD, 0, &[("api", BAD)]);
+        assert!(!settles(&later(BAD, 0, &both), &nobodys, 0));
+        assert!(settles(&later(OK, 0, &both), &nobodys, 0));
     }
 
     #[tokio::test]
