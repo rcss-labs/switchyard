@@ -2019,6 +2019,7 @@ routines.run_now {id} -> Routine             routines.runs {id} -> RoutineRun[]
 routines.propose {id?, routine: RoutineInput} -> Routine
 routines.approve {id, at} | routines.reject {id, at} -> Routine or {}
 routines.connections {} -> [{id, name, kind}]          (for `yard`)
+routines.problem {} -> {problem?}
 event routines_changed {}
 ```
 
@@ -2046,6 +2047,11 @@ event routines_changed {}
 - `routines.connections` gives id, name and `kind` (the protocol) of every saved connection, to
   agents too. `propose` refuses an id that is not among them.
 - A host's link relays no `routines.*` method.
+- A name is one line without control characters.
+- `routines.problem` has `problem`, a sentence with the path of the file, when `routines.json`
+  could not be read at this start of Core; a file that was set aside is kept beside it as
+  `routines.json.bad`.
+- A run that is starting, running or waiting is kept, also beyond the 50.
 - Routines are in `routines.json` in the data folder; runs in the table `routine_runs`, the newest
   50 of each routine.
 

@@ -29,6 +29,7 @@ A routine can run on a host. With connections it runs only on the computer where
 - Times are those of your computer, in its time zone at the moment. A time that the change to summer time skips runs at the first minute after the gap. A time that comes twice runs once.
 - The terminals are in the app, so Switchyard must be open. A routine that is due while it is not says **Waits for Switchyard to open**. When you open it, it runs once, however many times it missed.
 - While the run before is active, the new one is **skipped**. A run is active while its agent works or waits for you. An agent that has finished its turn and asks nothing does not hold up the next run.
+- An agent that you close in the middle of its work counts as waiting. Later runs are skipped until you finish it.
 - A routine that runs once is switched off after that run.
 
 ## What a run may do
@@ -51,11 +52,11 @@ Put it right and press **Run now**. A machine that cannot be reached is found by
 
 The agent of the run can use those connections and no other saved one. A changed choice counts from the next run.
 
-**The access ends at the next run.** The agents of earlier runs stay open, without the connections. So until then you can go on with the last agent. The access also ends when the agent is finished or removed, and when you delete the routine.
+**The access ends when the next run gets its agent,** or when you delete the routine. A next run that is skipped or needs you ends nothing. Until then you can go on with the last agent. The earlier agents stay open, without the connections. An agent also loses the access when it is finished or removed.
 
 ## Results
 
-The newest 50 runs of a routine are kept.
+The newest 50 runs of a routine are kept, and any older one that is not over. If the file of the routines cannot be read, none runs, and Switchyard says where the file is kept.
 
 | Result | Meaning |
 |---|---|
@@ -88,6 +89,7 @@ The list of connections gives an agent access. It does not limit what the agent 
 - it can run plain `ssh` to any machine that your own keys open, chosen or not;
 - it can read your key store with your system's own tools, also the passwords of connections that it was not given;
 - a program that hides that an agent started it can ask Switchyard as the app does, and so save or approve a routine, or change the saved connections;
+- any agent on this computer can write into a routine's own folder or repository, and the next run reads what is there;
 - another agent on this computer can ask for the password of a connection that was lent to a running agent, as it can for that agent's own servers;
 - with a connection, the agent can do there everything that the user on the server or database can do.
 

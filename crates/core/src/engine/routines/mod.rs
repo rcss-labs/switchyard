@@ -93,6 +93,16 @@ impl Engine {
         to_value(&shown?)
     }
 
+    /// `routines.problem`: what is wrong with the routines' file, if anything. Beside
+    /// `routines.list`, whose answer is the list alone.
+    pub(super) fn routines_problem(&self) -> ApiResult {
+        let mut said = json!({});
+        if let Some(problem) = self.routines.book.problem() {
+            said["problem"] = json!(problem);
+        }
+        Ok(said)
+    }
+
     pub(super) fn routines_runs(&self, id: &str) -> ApiResult {
         self.routine_entry(id)?;
         to_value(&self.store.routine_runs(id).map_err(store_err)?)

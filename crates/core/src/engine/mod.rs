@@ -769,6 +769,7 @@ impl Api for Engine {
             Call::RoutinesApprove(p) => self.routines_approve(p).await,
             Call::RoutinesReject(p) => self.routines_reject(p).await,
             Call::RoutinesConnections => self.routines_connections(),
+            Call::RoutinesProblem => self.routines_problem(),
             Call::BoardsAvailable(p) => self.boards_available(p).await,
             Call::BoardsList => self.boards_list(),
             Call::BoardsRefresh(p) => self.boards_refresh(p.id).await,

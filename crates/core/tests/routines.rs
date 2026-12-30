@@ -520,7 +520,11 @@ async fn a_broken_file_is_set_aside() {
     rig.start_core().await;
     assert_eq!(rig.ok("routines.list", json!({})).await, json!([]));
     let kept = rig.cfg.data_dir.join("routines.json.bad");
-    assert_eq!(std::fs::read_to_string(kept).unwrap(), "[{");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "[{");
+    // The owner is told, and where the file is.
+    let said = rig.ok("routines.problem", json!({})).await;
+    let problem = said["problem"].as_str().unwrap();
+    assert!(problem.contains(&kept.display().to_string()), "{problem}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -530,6 +534,8 @@ async fn what_cannot_be_run_is_not_saved() {
                       "workspace": {"kind": "own"}});
     for (field, value) in [
         ("prompt", json!("  ")),
+        ("name", json!("Disk\nwatch")),
+        ("name", json!("Disk\u{7}watch")),
         ("agent", json!("opencode")),
         ("host", json!("nowhere")),
         (
@@ -734,4 +740,28 @@ async fn who_proposes_is_worked_out_from_the_process() {
     let params = json!({"routine": asked(&rig, PROMPT), "by": "you", "session_id": "other"});
     let said = from_below(&rig, "routines.propose", params).await;
     assert_eq!(said["result"]["proposal"]["by"], "Night shift", "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skipped_times_never_push_out_the_run_that_waits() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let (id, session) = first_run(&mut rig, &app, json!({})).await;
+    stop(&mut rig, &session, "Shall I delete the old logs?").await;
+    run_is(&mut rig, &id, 1, "waiting").await;
+    for _ in 0..60 {
+        let last = runs(&mut rig, &id).await[0]["at"].clone();
+        next_day(&rig);
+        for _ in 0..400 {
+            if runs(&mut rig, &id).await[0]["at"] != last {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    assert_eq!(sessions(&mut rig).await.len(), 1);
+    let kept = runs(&mut rig, &id).await;
+    assert_eq!(kept.last().unwrap()["session_id"], session.as_str());
+    assert_eq!(kept.last().unwrap()["state"], "waiting");
+    assert_eq!(kept[0]["state"], "skipped");
 }
