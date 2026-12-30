@@ -221,6 +221,7 @@ impl Engine {
             earlier_conversations: Vec::new(),
             circles: None,
             circles_quiet: false,
+            routine: None,
             collisions: 0,
             limit_stop: None,
             created_at: self.now(),

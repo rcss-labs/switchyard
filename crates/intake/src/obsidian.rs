@@ -192,6 +192,7 @@ mod tests {
             earlier_conversations: Vec::new(),
             circles: None,
             circles_quiet: false,
+            routine: None,
             collisions: 0,
             limit_stop: None,
             terminal: Default::default(),

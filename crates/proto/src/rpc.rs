@@ -153,6 +153,8 @@ pub enum Event {
     ProjectsChanged {},
     /// A template was saved, deleted or moved; clients re-list with `templates.list`.
     TemplatesChanged {},
+    /// A routine, its proposal or a run of it changed; clients re-list with `routines.list`.
+    RoutinesChanged {},
     /// The updater moved on: found a release, made progress, or failed.
     UpdateChanged(UpdateStatus),
     /// The pull request of an agent was found, changed or forgotten.
@@ -251,6 +253,8 @@ pub enum NoticeKind {
     // Calendar and held notifications
     /// A meeting begins soon and agents wait for the owner.
     MeetingSoon,
+    /// An agent proposes a routine: the title is the routine's name, the session is that agent's.
+    RoutineProposed,
     /// The one notification after a hold.
     HoldSummary,
 }

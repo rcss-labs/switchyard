@@ -22,6 +22,7 @@ fn session(
         on_limit: None,
         circles: None,
         circles_quiet: false,
+        routine: None,
         collisions: 0,
         limit_stop: None,
         id: id.into(),
