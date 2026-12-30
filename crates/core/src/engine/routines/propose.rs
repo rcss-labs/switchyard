@@ -5,12 +5,56 @@ use super::super::askers::Asker;
 use super::super::*;
 use super::book::Entry;
 use super::{MOST, NOT_FOR_AGENTS};
-use switchyard_proto::{NoticeKind, ProposalAnswer, ProposeRoutine, RoutineProposal};
+use switchyard_proto::{
+    NoticeKind, ProposalAnswer, ProposeRoutine, RoutineInput, RoutineProposal, RoutineWorkspace,
+};
 
 /// The most proposals that wait for the owner at once.
 const OPEN_MOST: usize = 20;
 /// The proposer of what no agent of Switchyard asked, as far as Core can see.
 const NO_AGENT: &str = "a program outside your agents";
+/// Whether the owner would not see `c` in what they are asked to approve. The joiners of emoji
+/// and Persian, and the marks of right-to-left writing (U+200C to U+200F), are not among them.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{ad}' | '\u{180e}' | '\u{200b}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// What an agent proposes is read by the owner before they say yes, so all of it can be seen.
+fn can_be_seen(routine: &RoutineInput) -> Result<(), RpcError> {
+    let (repo, branch, folder) = match &routine.workspace {
+        RoutineWorkspace::Worktree {
+            repo_path,
+            base_branch,
+        } => (Some(repo_path), base_branch.as_ref(), None),
+        RoutineWorkspace::Folder { path } => (None, None, Some(path)),
+        RoutineWorkspace::Own => (None, None, None),
+    };
+    for (field, text) in [
+        ("name", Some(&routine.name)),
+        ("prompt", Some(&routine.prompt)),
+        ("repository", repo),
+        ("branch", branch),
+        ("folder", folder),
+    ] {
+        let lines = field == "prompt";
+        let hidden = text
+            .into_iter()
+            .flat_map(|text| text.chars())
+            .find(|c| unseen(*c) && !(lines && matches!(c, '\n' | '\r' | '\t')));
+        if let Some(c) = hidden {
+            return Err(invalid(format!(
+                "the {field} has a character that cannot be seen, U+{:04X}: take it out",
+                u32::from(c)
+            )));
+        }
+    }
+    Ok(())
+}
+
 const NOT_SHOWN: &str = "The proposal has changed since it was shown. Look at it again.";
 
 impl Engine {
@@ -42,6 +86,7 @@ impl Engine {
         }
         let (by, session_id) = self.proposer()?;
         let mut routine = p.routine;
+        can_be_seen(&routine)?;
         self.check_routine(&routine)?;
         self.still_to_come(&routine.schedule)?;
         // What the owner is asked to approve has to be something they can see.

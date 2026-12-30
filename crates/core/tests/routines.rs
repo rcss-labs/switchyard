@@ -765,3 +765,52 @@ async fn skipped_times_never_push_out_the_run_that_waits() {
     assert_eq!(kept.last().unwrap()["state"], "waiting");
     assert_eq!(kept[0]["state"], "skipped");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proposal_holds_nothing_that_cannot_be_seen() {
+    let mut rig = rig().await;
+    let good = asked(&rig, PROMPT);
+    let worktree = |repo: &str, branch: &str| json!({"kind": "worktree", "repo_path": repo, "base_branch": branch});
+    for (field, value, named, code) in [
+        ("name", json!("Disk\u{200b}watch"), "name", "U+200B"),
+        ("prompt", json!("Look.\u{e0041}"), "prompt", "U+E0041"),
+        ("prompt", json!("Look.\u{202e}"), "prompt", "U+202E"),
+        ("prompt", json!("Look.\u{1b}[8m"), "prompt", "U+001B"),
+        (
+            "workspace",
+            json!({"kind": "folder", "path": "/tmp/a\u{ad}b"}),
+            "folder",
+            "U+00AD",
+        ),
+        (
+            "workspace",
+            worktree("/tmp/a\u{2066}", "main"),
+            "repository",
+            "U+2066",
+        ),
+        (
+            "workspace",
+            worktree("/tmp/a", "ma\u{feff}in"),
+            "branch",
+            "U+FEFF",
+        ),
+    ] {
+        let mut routine = good.clone();
+        routine[field] = value;
+        let (_, why) = rig
+            .err("routines.propose", json!({"routine": routine}))
+            .await;
+        assert!(why.contains(named) && why.contains(code), "{why}");
+    }
+    assert_eq!(rig.ok("routines.list", json!({})).await, json!([]));
+    // Lines and tabs of a prompt, joined emoji and the marks of right-to-left writing are seen
+    // or belong to what is.
+    let mut fine = good.clone();
+    fine["prompt"] =
+        json!("Look:\r\n\t\u{1f468}\u{200d}\u{1f4bb} \u{200f}\u{5e9} \u{200c}\u{200e}");
+    rig.ok("routines.propose", json!({"routine": fine})).await;
+    // What the owner saves by hand is theirs.
+    let mut own = good.clone();
+    own["prompt"] = json!("Look.\u{200b}");
+    rig.ok("routines.save", json!({"routine": own})).await;
+}

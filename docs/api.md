@@ -2018,6 +2018,11 @@ event routines_changed {}
   agents too. `propose` refuses an id that is not among them.
 - A host's link relays no `routines.*` method.
 - A name is one line without control characters.
+- `propose` also refuses (-32602, naming the field and the character) a name, prompt, repository,
+  branch or folder with characters that cannot be seen: U+00AD, U+180E, U+200B, U+2028 to U+202E,
+  U+2060 to U+2064, U+2066 to U+2069, U+FEFF, U+FFF9 to U+FFFB, U+E0000 to U+E007F, U+E0100 to
+  U+E01EF and control characters (in a prompt, newline, carriage return and tab are allowed).
+  U+200C to U+200F are allowed. What the owner saves is not held to this.
 - `routines.problem` has `problem`, a sentence with the path of the file, when `routines.json`
   could not be read at this start of Core; a file that was set aside is kept beside it as
   `routines.json.bad`.
