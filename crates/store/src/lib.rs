@@ -22,6 +22,7 @@ use switchyard_proto::*;
 
 mod agent_usage;
 mod history;
+mod routines;
 mod schema;
 mod servers;
 mod telemetry;
@@ -250,6 +251,9 @@ impl Store {
                 session_id TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL,
                 data TEXT NOT NULL, PRIMARY KEY (session_id, id));
              CREATE TABLE IF NOT EXISTS server_secret_leftovers (account TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS routine_runs (
+                id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, at TEXT NOT NULL,
+                data TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS agent_usage_seen (
                 session_id TEXT NOT NULL, conversation_id TEXT NOT NULL, data TEXT NOT NULL,
                 PRIMARY KEY (session_id, conversation_id));",

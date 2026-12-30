@@ -12,9 +12,9 @@ use switchyard_intake::finish::{draft_pr_in_repo, tagged_comment, DraftPr, Syste
 use switchyard_intake::{brief, obsidian};
 use switchyard_proto::kinds::Instructions;
 use switchyard_proto::{
-    AgentKind, CreateSession, FinishSteps, HostStatus, NoticeKind, OpenedBy, SessionState,
-    SourceItem, SourceKind, TerminalStatus, WaitingReason, WorkerDetail, WorkerState, Workers,
-    WorkspaceKind, WorkspaceRequest, LOCAL_HOST,
+    AgentKind, CreateSession, FinishSteps, HostStatus, NoticeKind, OpenedBy, SessionRoutine,
+    SessionState, SourceItem, SourceKind, TerminalStatus, WaitingReason, WorkerDetail, WorkerState,
+    Workers, WorkspaceKind, WorkspaceRequest, LOCAL_HOST,
 };
 use switchyard_runner::handover::Aside;
 use switchyard_runner::ops::CodexConversation;
@@ -47,6 +47,13 @@ pub(crate) struct LaunchOptions {
     pub note: Option<String>,
     /// The engine has not had a turn since it was first given.
     pub note_unheard: bool,
+}
+
+/// What a run of a routine brings to the start of its agent.
+pub(super) struct RoutineStart {
+    pub session: SessionRoutine,
+    /// Saved connections that its agent may use.
+    pub connections: Vec<String>,
 }
 
 /// Where the agent's brief lives: inside the workspace, readable by the agent.
@@ -131,6 +138,17 @@ impl Engine {
         req: CreateSession,
         resume: Option<String>,
         opened_by: Option<OpenedBy>,
+    ) -> ApiResult {
+        self.create_session(req, resume, opened_by, None).await
+    }
+
+    /// The same, also for a run of a routine.
+    pub(super) async fn create_session(
+        &self,
+        req: CreateSession,
+        resume: Option<String>,
+        opened_by: Option<OpenedBy>,
+        routine: Option<RoutineStart>,
     ) -> ApiResult {
         let settings = self.settings();
         let host = req.host.clone().unwrap_or_else(|| LOCAL_HOST.to_string());
@@ -221,7 +239,7 @@ impl Engine {
             earlier_conversations: Vec::new(),
             circles: None,
             circles_quiet: false,
-            routine: None,
+            routine: routine.as_ref().map(|r| r.session.clone()),
             collisions: 0,
             limit_stop: None,
             created_at: self.now(),
@@ -246,6 +264,14 @@ impl Engine {
             });
         }
         self.persist_request(&id, &req);
+        // Before `prepare` can offer a launch.
+        if let Some(run) = &routine {
+            let granted = self.grant_routine_connections(&id, &run.session.id, &run.connections);
+            if let Err(why) = granted {
+                self.fail_session(&id, &why);
+                return Err(conflict(why));
+            }
+        }
         let engine = self.arc();
         tokio::spawn(async move { engine.prepare(id, req).await });
         to_value(&session)

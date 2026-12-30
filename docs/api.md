@@ -1944,3 +1944,29 @@ The id of an agent is 1 to 64 ASCII letters, digits, `-` and `_`. The id of an I
 A text (the typed words for the form), at every reader: line breaks (also U+2028 and U+2029) and tabs become spaces, other control characters are dropped, and it is trimmed and cut at 2,000 characters (Unicode scalar values). Typed words are never put on a command line or in a log.
 
 **The Mac's addresses.** `switchyard://agent/ID`, `switchyard://ask/ID`, `switchyard://item/ID` (ID percent-encoded; an agent's or ask's id as above), `switchyard://new?text=TEXT`, `switchyard://questions`. No port, user or fragment, at most one path part; anything else only shows the window.
+
+## Routines
+
+Capability `routines`. A routine starts an agent by itself at set times with a set prompt; the
+types are in `crates/proto/src/routines.rs`.
+
+```
+routines.list {} -> Routine[]                routines.save {routine: RoutineInput} -> Routine
+routines.delete {id} -> {}                   routines.enable {id, on} -> Routine
+routines.run_now {id} -> Routine             routines.runs {id} -> RoutineRun[]
+event routines_changed {}
+```
+
+- `save`, `enable`, `delete` and `run_now` refuse an agent's process.
+- Schedules are wall-clock times of Core's computer. A time that the change to summer time skips
+  runs at the first minute after the gap; one that comes twice runs the first time only.
+- A due routine waits while no app that can host a terminal is open (`waits_for_app`). Several
+  missed times give one run. While the previous run is active the new one is `skipped`.
+- A run is active while its agent works or waits for the owner. It is `finished` only after a
+  `Stop` with no question, no error and no limit, or when its agent has ended.
+- Its agent is an ordinary one, with `Session.routine = {id, name, run_id}`.
+- `workspace.kind: "own"` is `<scratch root>/routines/<routine id>`, kept when the routine is
+  deleted.
+- Saved connections cannot be given to a run yet: a routine that names one makes no agent, and the
+  run is `needs_you`.
+

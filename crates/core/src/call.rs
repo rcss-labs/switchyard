@@ -451,6 +451,7 @@ calls! {
         RunningList = "running.list",
         InboxRefresh = "inbox.refresh",
         AwsProfiles = "aws.profiles",
+        RoutinesList = "routines.list",
         TemplatesList = "templates.list",
         SettingsGet = "settings.get",
         CredentialsList = "credentials.list",
@@ -565,6 +566,11 @@ calls! {
         LogsClose(switchyard_proto::LogRef) = "logs.close",
         InboxPeople(InboxPeople) = "inbox.people",
         InboxDraftComment(IdParams) = "inbox.draft_comment",
+        RoutinesSave(switchyard_proto::SaveRoutine) = "routines.save",
+        RoutinesDelete(IdParams) = "routines.delete",
+        RoutinesEnable(switchyard_proto::EnableRoutine) = "routines.enable",
+        RoutinesRunNow(IdParams) = "routines.run_now",
+        RoutinesRuns(IdParams) = "routines.runs",
         TemplatesSave(SaveTemplate) = "templates.save",
         TemplatesDelete(IdParams) = "templates.delete",
         TemplatesSort(IdsParams) = "templates.sort",
@@ -795,6 +801,9 @@ impl Call {
             | Call::CollisionsDiff(p)
             | Call::InboxOpen(p)
             | Call::InboxDraftComment(p)
+            | Call::RoutinesDelete(p)
+            | Call::RoutinesRunNow(p)
+            | Call::RoutinesRuns(p)
             | Call::TemplatesDelete(p)
             | Call::TemplatesFromSession(p)
             | Call::InboxMarkSeen(p)
@@ -817,6 +826,21 @@ impl Call {
             }
             Call::InboxPeople(p) if !id_ok(&p.id) || p.query.len() > 256 => {
                 bad("id must be 1 to 256 characters and the query at most 256")
+            }
+            Call::RoutinesEnable(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
+            Call::RoutinesSave(p) => {
+                let r = &p.routine;
+                if !(1..=100).contains(&r.name.trim().chars().count()) {
+                    bad("name must be 1 to 100 characters")
+                } else if r.prompt.trim().is_empty() || r.prompt.len() > 32 * 1024 {
+                    bad("the prompt must be 1 character to 32 KiB")
+                } else if r.id.as_deref().is_some_and(|id| id.len() > 256) {
+                    bad("id must be at most 256 characters")
+                } else if r.connections.len() > 100 || !r.connections.iter().all(|c| id_ok(c)) {
+                    bad("at most 100 connections")
+                } else {
+                    Ok(())
+                }
             }
             Call::TemplatesSave(p) => {
                 let t = &p.template;
@@ -1186,6 +1210,17 @@ mod tests {
             ),
             ("inbox.people", json!({"id": "x", "query": "q"})),
             ("inbox.draft_comment", id.clone()),
+            ("routines.list", Value::Null),
+            (
+                "routines.save",
+                json!({"routine": {"name": "n", "prompt": "p",
+                    "schedule": {"kind": "once", "at": "2027-01-04T09:00"},
+                    "workspace": {"kind": "own"}}}),
+            ),
+            ("routines.delete", id.clone()),
+            ("routines.enable", json!({"id": "x", "on": true})),
+            ("routines.run_now", id.clone()),
+            ("routines.runs", id.clone()),
             ("templates.list", Value::Null),
             (
                 "templates.save",

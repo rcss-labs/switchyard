@@ -275,6 +275,10 @@ impl Engine {
             self.collisions.wrote(&session.id, self.now());
         }
         self.progress_event(&session, event);
+        // Last, when the question and the limit of this event are known.
+        if session.routine.is_some() && agent_of(&event.payload).is_none() {
+            self.routine_agent_reported(&session.id, &event.event);
+        }
         match (asked, can(session.agent).answers) {
             // The hook, or `yard run` for a server, can wait for the answer.
             (Some(question), Answers::Hook | Answers::Api) => {

@@ -33,7 +33,7 @@ const FIELDS: [&str; 11] = [
 ];
 
 /// A name beside `file` that nothing has yet.
-fn aside(file: &Path) -> PathBuf {
+pub(super) fn aside(file: &Path) -> PathBuf {
     let mut bad = file.with_extension("json.bad");
     let mut n = 2;
     while bad.exists() {
@@ -44,7 +44,7 @@ fn aside(file: &Path) -> PathBuf {
 }
 
 /// Written whole or not at all, for the owner only: a first message may say anything.
-fn write(file: &Path, list: &[Value]) -> std::io::Result<()> {
+pub(super) fn write(file: &Path, list: &[Value]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let new = file.with_extension("json.new");

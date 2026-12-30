@@ -624,6 +624,13 @@ impl Engine {
         });
     }
 
+    /// Is there an app open that would give a new agent its terminal?
+    pub(super) fn an_app_can_host(&self) -> bool {
+        let inner = self.runs();
+        let open = |c: &Client| c.quitting.is_none() && !c.conn.is_gone();
+        !inner.updating && inner.clients.iter().any(open)
+    }
+
     // ---- offering ----
 
     /// The last step of `launch_agent`: the launch is offered to whoever
