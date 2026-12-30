@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `engine_switch`: see "Switching the engine"; `launcher`: see "Desktop search") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `engine_switch`: see "Switching the engine"; `launcher`: see "Desktop search"; `jira_boards`: see "Jira boards") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -152,7 +152,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `plan_changed {}`, `servers_changed {session_id}` (see "Servers"), `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `calendar_changed {}` and `hold_changed {}` (see "Calendar and held notifications"), `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `boards_changed {id}` (see "Jira boards"), `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `plan_changed {}`, `servers_changed {session_id}` (see "Servers"), `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `calendar_changed {}` and `hold_changed {}` (see "Calendar and held notifications"), `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -400,6 +400,36 @@ On your own pull request there is no `approve` and no `request_changes`. A revie
 - **`inbox.act`** ends within 25 seconds: a service that asks to wait more than a few seconds is answered with "Nothing was sent; try again in ..." (-32011), and when what had to be read first could not be, -32012 says that nothing was sent. It sends the change once and answers the item as the source then returns it. It is never sent a second time by Core, except when the source answered 429, which says that nothing was done. When the answer is unclear (no answer, or a 5xx), the item is read again and the call fails with -32012; its message says to look before trying again. An app therefore calls once, keeps a typed text until the call succeeds, and after an error shows the item again (`inbox.open`). One change of an item is sent at a time: a second `inbox.act` meanwhile is -32011 and sends nothing. When the change was made but the item could not be read afterwards, the answer is the stored item with `detail_error`.
 - **Errors**: -32011 the source or Core refuses, `data: {reason}` and the same sentence as `message` (a missing permission is said this way; the connection stays as it is); -32012 not reachable or no clear answer; -32602 an action or value that does not fit; -32001 unknown item.
 - **`inbox.draft_comment`** has Claude Code or Codex (the default agent, the other when it is not installed) write a comment from the item and, when an agent works on it, that agent's last message. It sends nothing. -32012 with the reason when no program answers.
+
+## Jira boards
+
+Capability `jira_boards`. The setting `jira_boards` is `[{id, name, in_progress?}]`: the boards the owner chose, `id` Jira's number of the board, `in_progress` the id of the status that "In Progress" means there (absent: found by itself). Empty: no page. The boards are read with the site, e-mail and token of the Jira source; the Inbox stays as it is.
+
+| Method | Params | Result |
+|---|---|---|
+| `boards.available` | `{query?}` | `{boards: [{id, name, kind, project?}], more}`: the boards the login can see whose name holds `query`; with `more`, narrow the query |
+| `boards.list` | none | `BoardView[]`, the chosen boards in the order of the setting |
+| `boards.refresh` | `{id}` | `BoardView`, read now |
+| `boards.statuses` | `{id}` | `[{id, name}]`: the statuses of the board's columns |
+| `boards.send` | `{board_id, key, repo_path?, base_branch?}` | `BoardSend` |
+| `boards.retry` | `{board_id, key}` | `BoardSend` |
+| `boards.remove` | `{board_id, key}` | `{}` |
+
+`BoardView`: `{id, name, kind, sprint?, columns: [{name, status_ids: string[], tickets: BoardTicket[]}], sends: BoardSend[], read_at?, problem?, more}`. `kind` is `scrum`, `kanban` or `simple` (empty before the first read). `sprint` names the active sprints. `more`: the board has more tickets than are shown (at most 500; finished ones only of the last 14 days). `sends` are the tickets that are on their way or have a problem: the column "Send to Agent". Those of a board that is no longer chosen are in the first board's.
+
+`BoardTicket`: `{key, title, url, status, type_label, priority?, assignee?, session_id?}`. `status` is the status's name. `session_id` is the agent of the ticket, from a board or from the Inbox: a session that is neither `done` nor `failed`. It is worked out at each answer. Every text of a ticket comes from outside.
+
+`BoardSend`: `{key, title, step, state, problem?, session_id?, suggestion?}`. `step` is `repository`, `move` or `start`; `state` is `running`, `needs_you`, `failed` or `started`; `suggestion` is a `WorkspaceSuggestion` (see "Suggested repository"), with `needs_you`.
+
+- **Reading.** `boards.list` answers at once with what is known. It has a board read behind the answer when it was never read (`read_at` is absent then) or was read more than 30 s ago; boards are also read on `boards.refresh`, after a move, and every `poll_interval_seconds`. They are kept in memory. A failed read keeps the older picture, sets `problem` and never marks the Jira connector: a scoped token may lack the right to read boards while the Inbox works. `boards_changed {id}` follows every read and every step of a send; a client then calls `boards.list`.
+- **`boards.send`** answers at once; what follows comes by the event. A ticket that has an agent answers `started` with its `session_id`, and nothing else happens. A second send of a ticket that is on its way answers where it is. One agent at most is made.
+- **The steps.** `repository`: `repo_path` when it was sent; else what `workspace.suggest` is sure of (`method: link` or `confidence: high`); else `needs_you`, and Jira is not touched. The owner's choice is sent with `boards.send` again. `move`: the move to In Progress, see below. `start`: the ticket is read whole (when that fails, the step fails), then `sessions.create` with the ticket's item and a new worktree of the repository, on the branch the Inbox would take; when that branch or its folder is there already (an earlier agent of the ticket), with `-2`, `-3` ... behind it. A retry keeps the name. A send that started is no longer in `sends`. When the session fails before its agent ever ran, at once or later, it is back with `step: start`, `failed` and the reason.
+- **In Progress.** With `in_progress`: the move whose target is that status. Without it: a ticket whose status has the category `indeterminate` is left where it is; else the one move into that category, of several targets the one called "In Progress". When the owner has to choose, `problem` is exactly "Choose what In Progress means for this board" and apps offer that setting. A move that asks for a field is not made.
+- **`boards.retry`** begins again at the failed step: a ticket that was moved is not moved again, and a session that was made is retried, not doubled. `boards.send` of a failed ticket does the same; with another `repo_path` a new session is made.
+- **`boards.remove`** takes the ticket out of `sends` and changes nothing in Jira and no session. -32005 while the ticket is on its way.
+- **After a stop of Core** a ticket that was being moved goes on if Jira says that it is in progress; every other one that was on its way shows as `failed` at its step, or follows the session that was made.
+- **The Inbox** does not list, count or suggest the item that Core stores for a ticket sent from a board, until its own search returns the ticket. An item that was there is used as it is.
+- **Local only.** A process of an agent is refused `boards.send`, `boards.retry` and `boards.remove` (-32014): agents open agents with `yard new`.
 
 ## Templates
 

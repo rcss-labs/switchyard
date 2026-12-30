@@ -239,7 +239,12 @@ impl Engine {
         };
         if settings.inbox {
             let listed = self.listed();
-            items.retain(|item| listed(item));
+            // A board's item names its agent here, and is no entry of the Inbox.
+            let of_a_board = self.store.board_items().map_err(store_err)?;
+            items.retain(|item| of_a_board.contains(&item.id) || listed(item));
+            for item in &mut items {
+                item.dismissed |= of_a_board.contains(&item.id);
+            }
         }
         let limit = query.limit.unwrap_or(LAUNCHER_LIMIT) as usize;
         let entries = entries(&sessions, &items, &settings, &query.words, limit);

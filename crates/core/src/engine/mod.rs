@@ -10,6 +10,7 @@ mod agents;
 mod askers;
 mod attach;
 mod aws;
+mod boards;
 mod branches;
 mod bundles;
 mod calendar;
@@ -215,6 +216,7 @@ pub struct Engine {
     slack_marks: slack_marks::SlackMarks,
     /// One look at Yumdrake at a time: an older answer must not undo what a newer one settled.
     yumdrake_looking: tokio::sync::Mutex<()>,
+    boards: boards::Boards,
     rounds: aws::Rounds,
     checks: ready::Checks,
     teach: teach::Teach,
@@ -275,6 +277,7 @@ impl Engine {
             digests,
             slack_marks,
             yumdrake_looking: Default::default(),
+            boards: Default::default(),
             rounds: Default::default(),
             checks,
             teach,
@@ -397,6 +400,7 @@ impl Engine {
         self.end_old_tmux().await;
         self.recover().await;
         self.recovered.send_replace(true);
+        self.boards_recover();
         self.follow_bundles();
         self.settle_removals();
         self.timeline.trim(self.now());
@@ -410,6 +414,7 @@ impl Engine {
         tasks.push(tokio::spawn(machine::docker_loop(self.clone())));
         tasks.push(tokio::spawn(running::running_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
+        tasks.push(tokio::spawn(boards::boards_loop(self.clone())));
         tasks.push(tokio::spawn(aws::aws_loop(self.clone())));
         tasks.push(tokio::spawn(self.clone().watch_yumdrake_agents()));
         tasks.push(tokio::spawn(taught::taught_loop(self.clone(), taught_told)));
@@ -586,6 +591,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_DATABASES,
             switchyard_proto::CAPABILITY_TELEMETRY,
             switchyard_proto::CAPABILITY_LAUNCHER,
+            switchyard_proto::CAPABILITY_JIRA_BOARDS,
         ]
         .map(str::to_string)
         .to_vec()
@@ -739,6 +745,13 @@ impl Api for Engine {
             Call::InboxAct(p) => self.inbox_act(p).await,
             Call::InboxPeople(p) => self.inbox_people(p).await,
             Call::InboxDraftComment(p) => self.inbox_draft_comment(&p.id).await,
+            Call::BoardsAvailable(p) => self.boards_available(p).await,
+            Call::BoardsList => self.boards_list(),
+            Call::BoardsRefresh(p) => self.boards_refresh(p.id).await,
+            Call::BoardsStatuses(p) => self.boards_statuses(p.id).await,
+            Call::BoardsSend(p) => self.boards_send(p).await,
+            Call::BoardsRetry(p) => self.boards_retry(p).await,
+            Call::BoardsRemove(p) => self.boards_remove(p).await,
             Call::TemplatesList => self.templates_list(),
             Call::TemplatesSave(p) => self.templates_save(p.template),
             Call::TemplatesDelete(p) => self.templates_delete(&p.id),

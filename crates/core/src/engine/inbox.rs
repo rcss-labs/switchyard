@@ -52,7 +52,11 @@ fn slim(detail: ItemDetail) -> ItemDetail {
 }
 
 /// Why a source could not be asked, in words that do not hold the token.
-fn failure_words(name: &str, error: &IntakeError, token: &Secret) -> (PollFailure, String) {
+pub(super) fn failure_words(
+    name: &str,
+    error: &IntakeError,
+    token: &Secret,
+) -> (PollFailure, String) {
     let service = service_name(name);
     // A service's own words could repeat what it was sent.
     let safe = |words: &str| words.replace(token.expose(), "[token]");
