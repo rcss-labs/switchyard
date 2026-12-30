@@ -132,6 +132,18 @@ impl Engine {
         resume: Option<String>,
         opened_by: Option<OpenedBy>,
     ) -> ApiResult {
+        self.sessions_create_noted(req, resume, opened_by, |_| {})
+            .await
+    }
+
+    /// The same, with `noted` told the id of the session before its workspace is made.
+    pub(super) async fn sessions_create_noted(
+        &self,
+        req: CreateSession,
+        resume: Option<String>,
+        opened_by: Option<OpenedBy>,
+        noted: impl FnOnce(&str) + Send,
+    ) -> ApiResult {
         let settings = self.settings();
         let host = req.host.clone().unwrap_or_else(|| LOCAL_HOST.to_string());
         if host != LOCAL_HOST {
@@ -245,6 +257,7 @@ impl Engine {
             });
         }
         self.persist_request(&id, &req);
+        noted(&id);
         let engine = self.arc();
         tokio::spawn(async move { engine.prepare(id, req).await });
         to_value(&session)
