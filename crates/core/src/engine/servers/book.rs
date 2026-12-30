@@ -4,6 +4,7 @@
 use super::super::*;
 use super::database;
 use super::life::finished;
+use super::owner::Owner;
 use super::DATABASES_BROUGHT_IN;
 use crate::call::{ServersRefParams, ServersSaveParams};
 use serde::Deserialize;
@@ -13,11 +14,11 @@ use switchyard_proto::{
     is_database, CaPrint, HostKey, Server, ServerInput, ServerProblem, Servers, Tls, AUTH_KEY_FILE,
     AUTH_PASSWORD, DATABASE_PROTOCOLS, HOST_KEY_CHANGED, HOST_KEY_NONE, HOST_KEY_OFFERED,
     LOCAL_HOST, MAX_SERVERS, PROBLEM_FAILED, PROBLEM_HOST_KEY_CHANGED, PROBLEM_HOST_KEY_NEW,
-    PROBLEM_PASSPHRASE, PROBLEM_REFUSED, PROTOCOLS, PROTOCOL_RDP, STATE_NEEDS_YOU, STATE_NEW,
-    TLS_CA,
+    PROBLEM_PASSPHRASE, PROBLEM_REFUSED, PROTOCOLS, PROTOCOL_RDP, SAVED_OWNER, STATE_NEEDS_YOU,
+    STATE_NEW, TLS_CA,
 };
 use switchyard_secrets::{server_account, Secret};
-use switchyard_store::StoredServer;
+use switchyard_store::{SavedServer, StoredServer};
 
 const EVENT_GAP: Duration = Duration::from_secs(1);
 
@@ -28,12 +29,12 @@ pub(crate) struct Kept {
     /// The key store entries whose write is not over: none of them is deleted or struck off.
     writing: Arc<Mutex<HashSet<String>>>,
     /// Held for every read and write back of a row: a change is not lost beside another.
-    rows: Mutex<()>,
+    pub(super) rows: Mutex<()>,
     events: Arc<Mutex<HashMap<String, EventSlot>>>,
 }
 
-/// A session and a server of it.
-type Of = (String, String);
+/// A server and whose list it stands in.
+pub(super) type Of = (Owner, String);
 
 /// Held while the write of a key store entry is not over.
 struct Writing(Arc<Mutex<HashSet<String>>>, String);
@@ -104,7 +105,7 @@ const SERVER_FIELDS: &[&str] = &[
 ];
 
 pub(super) struct Row {
-    pub(super) session_id: String,
+    pub(super) owner: Owner,
     pub(super) position: i64,
     /// The data as read.
     raw: Value,
@@ -123,27 +124,35 @@ fn keep_unknown(old: &Value, new: &mut Value, known: &[&str]) {
 }
 
 impl Row {
-    fn new(session_id: &str, position: i64, stored: Stored) -> Row {
+    fn new(owner: &Owner, position: i64, stored: Stored) -> Row {
         Row {
-            session_id: session_id.to_string(),
+            owner: owner.clone(),
             position,
             raw: Value::Null,
             stored,
         }
     }
 
-    fn read(row: StoredServer) -> Option<Row> {
-        let raw: Value = serde_json::from_str(&row.data).ok()?;
+    pub(super) fn of_session(row: StoredServer) -> Option<Row> {
+        Row::read(Owner::Session(row.session_id), row.position, &row.data)
+    }
+
+    pub(super) fn of_book(row: SavedServer) -> Option<Row> {
+        Row::read(Owner::Saved, row.position, &row.data)
+    }
+
+    fn read(owner: Owner, position: i64, data: &str) -> Option<Row> {
+        let raw: Value = serde_json::from_str(data).ok()?;
         let stored = Stored::deserialize(&raw).ok()?;
         Some(Row {
-            session_id: row.session_id,
-            position: row.position,
+            owner,
+            position,
             raw,
             stored,
         })
     }
 
-    fn data(&self) -> Result<String, RpcError> {
+    pub(super) fn data(&self) -> Result<String, RpcError> {
         let mut data = serde_json::to_value(&self.stored).map_err(internal)?;
         keep_unknown(&self.raw, &mut data, TOP_FIELDS);
         keep_unknown(&self.raw["server"], &mut data["server"], SERVER_FIELDS);
@@ -198,19 +207,20 @@ fn is_refusal(problem: &ServerProblem) -> bool {
 }
 
 impl Engine {
+    /// The servers that a session can use.
     pub(super) fn server_rows(&self, session_id: &str) -> Result<Vec<Row>, RpcError> {
-        let rows = self.store.servers_of(session_id).map_err(store_err)?;
-        Ok(rows.into_iter().filter_map(Row::read).collect())
+        self.own_rows(&Owner::session(session_id))
     }
 
-    /// Whether the session has rows that this version cannot read.
+    /// Whether the session has rows of its own that this version cannot read.
     pub(super) fn server_rows_unread(&self, session_id: &str) -> bool {
         let all = self.store.servers_of(session_id);
         all.map_or(true, |all| {
-            all.into_iter().any(|row| Row::read(row).is_none())
+            all.into_iter().any(|row| Row::of_session(row).is_none())
         })
     }
 
+    /// A server that the session can use.
     pub(super) fn server_row(&self, session_id: &str, id: &str) -> Result<Row, RpcError> {
         self.server_rows(session_id)?
             .into_iter()
@@ -218,31 +228,15 @@ impl Engine {
             .ok_or_else(|| not_found("server"))
     }
 
-    fn put_server_row(&self, row: &Row) -> Result<(), RpcError> {
-        self.store
-            .put_server(&StoredServer {
-                session_id: row.session_id.clone(),
-                id: row.stored.server.id.clone(),
-                position: row.position,
-                data: row.data()?,
-            })
-            .map_err(store_err)
-    }
-
-    /// Read, change, write and tell. `change` answers false when it changed nothing.
+    /// Changes a server that the session can use, in the list where it stands.
     pub(super) fn change_server(
         &self,
         session_id: &str,
         id: &str,
         change: impl FnOnce(&mut Stored) -> bool,
-    ) -> Result<Stored, RpcError> {
+    ) -> Result<Row, RpcError> {
         let _rows = self.servers.book.rows.lock().unwrap();
-        let mut row = self.server_row(session_id, id)?;
-        if change(&mut row.stored) {
-            self.put_server_row(&row)?;
-            self.server_changed(session_id);
-        }
-        Ok(row.stored)
+        self.change_row(self.server_row(session_id, id)?, change)
     }
 
     pub(crate) async fn servers_list(&self, session_id: &str) -> Result<Servers, RpcError> {
@@ -280,55 +274,61 @@ impl Engine {
     }
 
     pub(crate) async fn servers_save(&self, p: ServersSaveParams) -> Result<Servers, RpcError> {
-        let session_id = p.session_id.clone();
-        self.save_server(p).await?;
-        self.servers_list(&session_id).await
-    }
-
-    async fn save_server(&self, p: ServersSaveParams) -> Result<(), RpcError> {
-        let session_id = p.session_id.as_str();
-        let done = |session: Session| finished(session.state);
-        let session = self.session(session_id)?;
-        let host = session.host.clone();
-        if done(session) {
+        let session = self.session(&p.session_id)?;
+        if finished(session.state) {
             return Err(conflict("This agent is finished."));
         }
-        let input = p.server;
-        if is_database(&input.protocol) && !self.runner_is_new_enough(&host, DATABASES_BROUGHT_IN) {
+        let host = session.host;
+        if is_database(&p.server.protocol)
+            && !self.runner_is_new_enough(&host, DATABASES_BROUGHT_IN)
+        {
             return Err(conflict(format!(
                 "Update Switchyard on {host} to use databases."
             )));
         }
+        let owner = Owner::session(&p.session_id);
+        self.save_server(&owner, p.server, p.secret, p.forget_secret)
+            .await?;
+        self.servers_list(&p.session_id).await
+    }
+
+    /// Whether nothing of a new password may be kept: the agent has finished.
+    fn owner_is_done(&self, owner: &Owner) -> Result<bool, RpcError> {
+        match owner {
+            Owner::Session(id) => Ok(finished(self.session(id)?.state)),
+            Owner::Saved => Ok(false),
+        }
+    }
+
+    pub(super) async fn save_server(
+        &self,
+        owner: &Owner,
+        input: ServerInput,
+        secret: Option<Secret>,
+        forget_secret: bool,
+    ) -> Result<(), RpcError> {
         let id = match &input.id {
             Some(id) => id.clone(),
             None => uuid::Uuid::new_v4().to_string(),
         };
         // Only another save of this server waits for this one. A new one has no other.
-        let lock = input
-            .id
-            .as_ref()
-            .map(|_| self.server_save_lock(session_id, &id));
+        let lock = input.id.as_ref().map(|_| self.server_save_lock(owner, &id));
         let _save = match &lock {
             Some(lock) => Some(lock.lock().await),
             None => None,
         };
         let old = match &input.id {
-            Some(_) => match self.server_row(session_id, &id) {
+            Some(_) => match self.own_row(owner, &id) {
                 Ok(row) => Some(row.stored),
                 Err(e) => {
-                    self.server_save_lock_forget(session_id, &id);
+                    self.server_save_lock_forget(owner, &id);
                     return Err(e);
                 }
             },
             None => None,
         };
-        self.name_and_room(
-            &self.server_rows(session_id)?,
-            &id,
-            &input.name,
-            old.is_none(),
-        )?;
-        let rows = self.server_rows(session_id)?;
+        self.name_and_room(&self.own_rows(owner)?, &id, &input.name, old.is_none())?;
+        let rows = self.own_rows(owner)?;
         if let Some(problem) = database::save_problem(&input, &rows, old.as_ref()) {
             return Err(problem);
         }
@@ -339,7 +339,7 @@ impl Engine {
         // Every secret gets an entry of its own, and the row is pointed at it once it is
         // written. So a write that is late, or that a stop of Core cuts off, is never read.
         let part = uuid::Uuid::new_v4().simple().to_string();
-        let account = server_account(session_id, &id, &part)
+        let account = server_account(owner.name(), &id, &part)
             .ok_or_else(|| invalid("this session cannot have servers"))?;
 
         let old = old.as_ref();
@@ -351,17 +351,17 @@ impl Engine {
             let was = old.server.protocol.as_str();
             was != input.protocol && (is_database(was) || is_database(&input.protocol))
         });
-        let writing = match p.secret {
+        let writing = match secret {
             Some(secret) => Some(self.server_entry_write(&account, secret).await?),
             None => None,
         };
         let written = writing.is_some();
         let dropped =
-            !written && had && (p.forget_secret || auth_changed || other_kind || !takes_one);
+            !written && had && (forget_secret || auth_changed || other_kind || !takes_one);
 
         let saved = {
             let _rows = self.servers.book.rows.lock().unwrap();
-            let rows = self.server_rows(session_id)?;
+            let rows = self.own_rows(owner)?;
             self.name_and_room(&rows, &id, &input.name, old.is_none())
                 .and_then(|()| {
                     // Again: a server on the way may have gone or changed meanwhile.
@@ -370,9 +370,9 @@ impl Engine {
                     }
                     // As it is now: the key may have been offered while the key store answered.
                     let mut row = match old {
-                        Some(_) => self.server_row(session_id, &id)?,
+                        Some(_) => self.own_row(owner, &id)?,
                         None => Row::new(
-                            session_id,
+                            owner,
                             rows.iter().map(|r| r.position).max().unwrap_or(0) + 1,
                             new_server(&id, &input),
                         ),
@@ -382,7 +382,7 @@ impl Engine {
                     let replaced = row.stored.entry.take();
                     // The agent may have finished meanwhile: nothing of it is kept.
                     // Removed meanwhile: its row would stay until the next start.
-                    let entry = if done(self.session(session_id)?) {
+                    let entry = if self.owner_is_done(owner)? {
                         None
                     } else if written {
                         Some(account.clone())
@@ -424,14 +424,14 @@ impl Engine {
             self.server_entry_delete(&replaced).await?;
         }
         for database in &behind {
-            self.server_memory_forget(session_id, database);
+            self.server_memory_forget(owner, database);
         }
         if revised {
-            self.server_memory_forget(session_id, &id);
+            self.server_memory_forget(owner, &id);
         } else if renamed {
-            self.server_told_forget(session_id, &id);
+            self.server_told_forget(owner, &id);
         }
-        self.server_changed(session_id);
+        self.list_changed(owner);
         Ok(())
     }
 
@@ -478,14 +478,14 @@ impl Engine {
         Ok(())
     }
 
-    fn server_save_lock(&self, session_id: &str, id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let of = (session_id.to_string(), id.to_string());
+    fn server_save_lock(&self, owner: &Owner, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let of = (owner.clone(), id.to_string());
         let mut saves = self.servers.book.saves.lock().unwrap();
         saves.entry(of).or_default().clone()
     }
 
-    fn server_save_lock_forget(&self, session_id: &str, id: &str) {
-        let of = (session_id.to_string(), id.to_string());
+    fn server_save_lock_forget(&self, owner: &Owner, id: &str) {
+        let of = (owner.clone(), id.to_string());
         self.servers.book.saves.lock().unwrap().remove(&of);
     }
 
@@ -548,12 +548,7 @@ impl Engine {
         if self.servers.book.writing.lock().unwrap().contains(account) {
             return Ok(true);
         }
-        let session_id = account.split('.').next().unwrap_or_default();
-        let named = self
-            .server_entries(session_id)?
-            .iter()
-            .any(|entry| entry == account);
-        if !named {
+        if !self.entry_is_named(account)? {
             let (broker, name) = (self.broker.clone(), account.to_string());
             let deleted = super::super::blocking(self.cfg.secret_timeout, move || {
                 broker.delete_server_secret(&name)
@@ -574,41 +569,39 @@ impl Engine {
         Ok(true)
     }
 
-    /// The key store entries the rows of a session name.
-    pub(crate) fn server_entries(&self, session_id: &str) -> Result<Vec<String>, RpcError> {
-        let rows = self.server_rows(session_id)?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| row.stored.entry)
-            .collect())
+    pub(crate) async fn servers_remove(&self, p: ServersRefParams) -> Result<Servers, RpcError> {
+        self.session(&p.session_id)?;
+        self.remove_server(&Owner::session(&p.session_id), &p.id)
+            .await?;
+        self.servers_list(&p.session_id).await
     }
 
     /// The row goes at once, whatever a save or the key store is doing.
-    pub(crate) async fn servers_remove(&self, p: ServersRefParams) -> Result<Servers, RpcError> {
-        self.session(&p.session_id)?;
+    pub(super) async fn remove_server(&self, owner: &Owner, id: &str) -> Result<(), RpcError> {
         let entry = {
             let _rows = self.servers.book.rows.lock().unwrap();
-            let entry = self.server_row(&p.session_id, &p.id)?.stored.entry;
-            let rows = self.server_rows(&p.session_id)?;
-            if let Some(problem) = database::in_the_way(&rows, &p.id) {
+            let entry = self.own_row(owner, id)?.stored.entry;
+            if let Some(problem) = database::in_the_way(&self.own_rows(owner)?, id) {
                 return Err(problem);
             }
             if let Some(entry) = &entry {
                 self.store.note_secret_leftover(entry).map_err(store_err)?;
             }
-            self.store
-                .delete_server(&p.session_id, &p.id)
-                .map_err(store_err)?;
+            match owner {
+                Owner::Session(session_id) => self.store.delete_server(session_id, id),
+                Owner::Saved => self.store.delete_saved_server(id),
+            }
+            .map_err(store_err)?;
             entry
         };
-        self.server_save_lock_forget(&p.session_id, &p.id);
-        self.server_memory_forget(&p.session_id, &p.id);
-        self.server_changed(&p.session_id);
+        self.server_save_lock_forget(owner, id);
+        self.server_memory_forget(owner, id);
+        self.list_changed(owner);
         // An entry that is being written is noted already and goes when the write is over.
         if let Some(entry) = entry {
             self.server_entry_delete(&entry).await?;
         }
-        self.servers_list(&p.session_id).await
+        Ok(())
     }
 
     /// The session is removed: nothing of its servers is remembered any more. Its rows and key
@@ -616,18 +609,16 @@ impl Engine {
     pub(crate) fn servers_forget_session(&self, session_id: &str) {
         self.server_memory_forget_session(session_id);
         let book = &self.servers.book;
-        book.saves
-            .lock()
-            .unwrap()
-            .retain(|of, _| of.0 != session_id);
+        let owner = Owner::session(session_id);
+        book.saves.lock().unwrap().retain(|of, _| of.0 != owner);
         book.events.lock().unwrap().remove(session_id);
     }
 
     /// The owner acts on a server: a refused login, or a passphrase that was missing, keeps the
     /// secret back no longer.
-    pub(crate) fn servers_clear_refusal(&self, session_id: &str, id: &str) -> Result<(), RpcError> {
-        self.server_refusal_forgotten(session_id, id);
-        self.change_server(session_id, id, |stored| {
+    pub(crate) fn servers_clear_refusal(&self, owner: &Owner, id: &str) -> Result<(), RpcError> {
+        self.server_refusal_forgotten(owner, id);
+        self.change_own_server(owner, id, |stored| {
             let shown = stored.server.problem.as_ref().is_some_and(is_refusal);
             let kept = stored.refused.take().is_some();
             if shown {
@@ -648,7 +639,8 @@ impl Engine {
         {
             let _rows = self.servers.book.rows.lock().unwrap();
             let mut changed = false;
-            for mut row in self.server_rows(session_id)? {
+            // Its own rows only: what it was lent keeps its password.
+            for mut row in self.own_rows(&Owner::session(session_id))? {
                 let entry = row.stored.entry.take();
                 if let Some(entry) = &entry {
                     // Noted before the row lets go of it.
@@ -678,19 +670,29 @@ impl Engine {
         Ok(())
     }
 
-    /// Sends `servers_changed`, at most once a second for a session. A change within that
-    /// second is told at its end.
+    /// A list changed, or the state or key of a server in it.
+    pub(super) fn list_changed(&self, owner: &Owner) {
+        match owner {
+            Owner::Session(id) => self.server_changed(id),
+            Owner::Saved => self.tell_soon(SAVED_OWNER, Event::SavedServersChanged {}),
+        }
+    }
+
     pub(crate) fn server_changed(&self, session_id: &str) {
+        let session_id = session_id.to_string();
+        self.tell_soon(&session_id.clone(), Event::ServersChanged { session_id });
+    }
+
+    /// Sends `event`, the one of the list `of`, at most once a second. A change within that second
+    /// is told at its end.
+    fn tell_soon(&self, of: &str, event: Event) {
         let events = self.servers.book.events.clone();
         let mut slots = events.lock().unwrap();
-        let slot = slots.entry(session_id.to_string()).or_default();
+        let slot = slots.entry(of.to_string()).or_default();
         if slot.waiting {
             return;
         }
         let now = tokio::time::Instant::now();
-        let event = Event::ServersChanged {
-            session_id: session_id.to_string(),
-        };
         match slot.sent.map(|at| at + EVENT_GAP).filter(|due| *due > now) {
             None => {
                 slot.sent = Some(now);
@@ -698,7 +700,7 @@ impl Engine {
             }
             Some(due) => {
                 slot.waiting = true;
-                let (bus, events, id) = (self.bus.clone(), events.clone(), session_id.to_string());
+                let (bus, events, id) = (self.bus.clone(), events.clone(), of.to_string());
                 tokio::spawn(async move {
                     tokio::time::sleep_until(due).await;
                     if let Some(slot) = events.lock().unwrap().get_mut(&id) {
@@ -921,8 +923,12 @@ mod tests {
         let engine = engine(dir.path());
         put(&engine, "a", refused_server("a", "accepted"));
         put(&engine, "b", refused_server("b", "changed"));
-        engine.servers_clear_refusal("s", "a").unwrap();
-        engine.servers_clear_refusal("s", "b").unwrap();
+        engine
+            .servers_clear_refusal(&Owner::session("s"), "a")
+            .unwrap();
+        engine
+            .servers_clear_refusal(&Owner::session("s"), "b")
+            .unwrap();
         let a = data(&engine, "a");
         assert_eq!(a.get("refused"), None, "{a}");
         assert_eq!(a["server"]["state"], "new");
@@ -935,7 +941,9 @@ mod tests {
         assert_eq!(b.get("refused"), None, "{b}");
         assert_eq!(b["server"]["problem"]["kind"], "host_key_changed");
         assert_eq!(b["server"]["state"], "needs_you");
-        let unknown = engine.servers_clear_refusal("s", "c").unwrap_err();
+        let unknown = engine
+            .servers_clear_refusal(&Owner::session("s"), "c")
+            .unwrap_err();
         assert_eq!(unknown.code, error_code::NOT_FOUND);
     }
 
@@ -972,6 +980,41 @@ mod tests {
         engine.server_entry_delete("s.a.1").await.unwrap();
         assert!(engine.store.secret_leftovers().unwrap().is_empty());
         assert_eq!(data(&engine, "a")["entry"], "s.a.1");
+    }
+
+    /// The key store of this engine takes nothing: a deletion that was tried leaves the note.
+    #[tokio::test]
+    async fn a_saved_entry_is_deleted_only_when_no_row_of_the_book_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let mut named = refused_server("a", "accepted");
+        named["entry"] = json!("saved.a.1");
+        // The second is a newer version's, which this one cannot read.
+        for (id, data) in [
+            ("a", named),
+            (
+                "b",
+                json!({"server": {"shape": 2}, "entries": ["saved.b.1"]}),
+            ),
+        ] {
+            let (id, data) = (id.to_string(), data.to_string());
+            let row = SavedServer {
+                id,
+                position: 1,
+                data,
+            };
+            engine.store.put_saved_server(&row).unwrap();
+        }
+        for account in ["saved.a.1", "saved.b.1", "saved.a.0"] {
+            engine.server_entry_delete(account).await.unwrap();
+        }
+        let left = engine.store.saved_secret_leftovers().unwrap();
+        assert_eq!(left, ["saved.a.0"]);
+        // A session's end reaches no row and no note of the book.
+        engine.servers_forget(SAVED_OWNER).await;
+        engine.servers_forget("a").await;
+        assert_eq!(engine.store.saved_servers().unwrap().len(), 2);
+        assert_eq!(engine.store.saved_secret_leftovers().unwrap(), left);
     }
 
     #[tokio::test]

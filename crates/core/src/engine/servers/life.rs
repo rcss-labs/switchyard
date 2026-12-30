@@ -6,6 +6,7 @@
 
 use super::super::*;
 use super::book::settle;
+use super::owner::Owner;
 use super::SERVERS_BROUGHT_IN;
 use switchyard_proto::{is_database, Host, HostStatus, LOCAL_HOST, PROBLEM_CAN_WRITE};
 
@@ -206,8 +207,10 @@ impl Engine {
     /// What was found about a database's login goes with its password, and what was held back
     /// because of it.
     fn end_access(&self, session_id: &str) -> Result<(), RpcError> {
-        for row in self.server_rows(session_id)? {
-            self.change_server(session_id, &row.stored.server.id, |stored| {
+        // Its own rows only, as the passwords that go are its own.
+        let owner = Owner::session(session_id);
+        for row in self.own_rows(&owner)? {
+            self.change_own_server(&owner, &row.stored.server.id, |stored| {
                 if !is_database(&stored.server.protocol) || stored.server.access.take().is_none() {
                     return false;
                 }
@@ -227,7 +230,9 @@ impl Engine {
     /// Deletes the entries that are noted. A note of one that a row names, as a stop just
     /// after a save leaves it, is only struck off.
     async fn delete_leftovers(&self) {
-        for account in self.store.secret_leftovers().unwrap_or_default() {
+        let mut noted = self.store.secret_leftovers().unwrap_or_default();
+        noted.extend(self.store.saved_secret_leftovers().unwrap_or_default());
+        for account in noted {
             match self.server_entry_delete(&account).await {
                 Ok(true) => {}
                 // A key store that does not answer would be waited for once for each entry.

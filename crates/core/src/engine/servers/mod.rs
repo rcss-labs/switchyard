@@ -6,6 +6,7 @@ mod check;
 mod database;
 mod keys;
 pub(crate) mod life;
+pub(crate) mod owner;
 mod secret;
 pub(crate) mod told;
 

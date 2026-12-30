@@ -4,6 +4,7 @@
 use super::super::*;
 use super::book::{settle, FullKey, Stored};
 use super::life::finished;
+use super::owner::Owner;
 use super::secret::changed_since;
 use crate::call::{ServersAcceptParams, ServersHostKeyParams};
 use base64::Engine as _;
@@ -67,13 +68,23 @@ impl Engine {
         if finished(self.session(&p.session_id)?.state) {
             return Err(conflict("This agent is finished."));
         }
+        self.accept_key_of(&Owner::session(&p.session_id), &p.id, &p.fingerprint)?;
+        self.servers_list(&p.session_id).await
+    }
+
+    pub(super) fn accept_key_of(
+        &self,
+        owner: &Owner,
+        id: &str,
+        fingerprint: &str,
+    ) -> Result<(), RpcError> {
         let mut another = false;
         let mut accepted = false;
-        self.change_server(&p.session_id, &p.id, |stored| {
+        self.change_own_server(owner, id, |stored| {
             let is = |print: &Option<KeyPrint>| {
                 print
                     .as_ref()
-                    .is_some_and(|print| print.fingerprint == p.fingerprint)
+                    .is_some_and(|print| print.fingerprint == fingerprint)
             };
             let key = &stored.server.host_key;
             if is(&key.offered) {
@@ -89,9 +100,9 @@ impl Engine {
             return Err(conflict("The server shows another key now."));
         }
         if accepted {
-            self.server_owner_acted(&p.session_id, &p.id);
+            self.server_owner_acted(owner, id);
         }
-        self.servers_list(&p.session_id).await
+        Ok(())
     }
 
     /// `{lines}`.
@@ -116,7 +127,7 @@ impl Engine {
         let mut shown = offered.as_ref().map(|(key, _)| key.clone());
         let mut stale = false;
         let mut refused = false;
-        let stored = self.change_server(&p.session_id, &p.id, |stored| {
+        let row = self.change_server(&p.session_id, &p.id, |stored| {
             stale = stored.server.revision != p.revision;
             if stale {
                 return false;
@@ -152,17 +163,13 @@ impl Engine {
                 "This server's certificate is not accepted this way.",
             ));
         }
+        let (owner, stored) = (row.owner, row.stored);
         if let Some(key) = shown {
             let is_accepted = stored.accepted.as_ref() == Some(&key);
-            self.server_key_seen(
-                &p.session_id,
-                &p.id,
-                &p.attempt,
-                (&key, p.revision),
-                is_accepted,
-            );
+            let which = (owner, p.id.clone());
+            self.server_key_seen(&which, &p.attempt, (&key, p.revision), is_accepted);
             if !is_accepted {
-                self.server_tell_owner(&session, &stored.server);
+                self.server_tell_owner(&session, &which.0, &stored.server);
             }
         }
         let line = |key_type: &str, key: &str| format!("{} {key_type} {key}", p.asked);

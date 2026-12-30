@@ -1,7 +1,8 @@
 //! "Try" and "Open", and the RDP program of Core's computer.
 
 use super::super::*;
-use super::book::settle;
+use super::book::{settle, Of};
+use super::owner::Owner;
 use super::DATABASES_BROUGHT_IN;
 use crate::call::{ServersRefParams, ServersResultParams};
 use std::collections::{HashMap, HashSet};
@@ -21,8 +22,8 @@ const FREERDP: &[&str] = &["xfreerdp3", "sdl-freerdp3", "xfreerdp", "sdl-freerdp
 
 #[derive(Default)]
 pub(crate) struct Kept {
-    /// The servers, as (session, id), whose check runs, and whether a result came in since.
-    trying: Mutex<HashMap<(String, String), bool>>,
+    /// The servers whose check runs, and whether a result came in since.
+    trying: Mutex<HashMap<Of, bool>>,
     rdp: Arc<Rdp>,
 }
 
@@ -37,7 +38,7 @@ struct Rdp {
 }
 
 /// Holds a server as being tried until it is dropped.
-struct Trying<'a>(&'a Engine, (String, String));
+struct Trying<'a>(&'a Engine, Of);
 
 impl Drop for Trying<'_> {
     fn drop(&mut self) {
@@ -51,7 +52,8 @@ impl Engine {
         let session = self.session(&p.session_id)?;
         self.try_refusal(&session, &p.id)?;
         let name = self.server_of(&p).await?.name;
-        let key = (p.session_id.clone(), p.id.clone());
+        let owner = Owner::session(&p.session_id);
+        let key = (owner.clone(), p.id.clone());
         {
             let mut trying = self.servers.check.trying.lock().unwrap();
             if trying.contains_key(&key) {
@@ -60,8 +62,8 @@ impl Engine {
             trying.insert(key.clone(), false);
         }
         let trying = Trying(self, key);
-        self.servers_clear_refusal(&p.session_id, &p.id)?;
-        self.forget_access(&p.session_id, &p.id)?;
+        self.servers_clear_refusal(&owner, &p.id)?;
+        self.forget_access(&owner, &p.id)?;
         let before = self.server_of(&p).await?;
         let ws = self.workspace(&session.host)?;
         let ended = ws.server_check(&p.session_id, &name).await;
@@ -97,8 +99,8 @@ impl Engine {
     }
 
     /// The owner tries: what the last check of the login found is over, as a refusal is.
-    fn forget_access(&self, session_id: &str, id: &str) -> Result<(), RpcError> {
-        self.change_server(session_id, id, |stored| {
+    fn forget_access(&self, owner: &Owner, id: &str) -> Result<(), RpcError> {
+        self.change_own_server(owner, id, |stored| {
             if !is_database(&stored.server.protocol) || stored.server.access.take().is_none() {
                 return false;
             }
@@ -112,9 +114,8 @@ impl Engine {
     }
 
     /// A result of the server came in: its try, if one runs, has been answered.
-    pub(super) fn servers_check_reported(&self, session_id: &str, id: &str) {
-        let key = (session_id.to_string(), id.to_string());
-        if let Some(reported) = self.servers.check.trying.lock().unwrap().get_mut(&key) {
+    pub(super) fn servers_check_reported(&self, which: &Of) {
+        if let Some(reported) = self.servers.check.trying.lock().unwrap().get_mut(which) {
             *reported = true;
         }
     }
