@@ -2,6 +2,7 @@
 
 mod access;
 mod book;
+mod propose;
 mod run;
 mod schedule;
 
@@ -17,6 +18,7 @@ use switchyard_proto::{
 
 const MOST: usize = 100;
 const NOT_FOR_AGENTS: &str = "Only you can change or start a routine.";
+const NOT_APPROVED: &str = "This routine waits for your approval.";
 
 pub(super) struct State {
     book: Book,
@@ -143,18 +145,14 @@ impl Engine {
         let _one = self.routines.starting.lock().await;
         let entry = match routine.id.as_deref().filter(|id| !id.is_empty()) {
             Some(id) => {
-                let old = self.routine_entry(id)?;
-                let mut entry = old.clone();
-                if routine.schedule != old.routine.schedule {
-                    self.still_to_come(&routine.schedule)?;
-                    // Nothing in the past runs.
-                    entry.handled_until = self.now();
-                    // A `once` that ran was switched off by that; a new time is a new wish.
-                    let spent = matches!(old.routine.schedule, RoutineSchedule::Once { .. })
-                        && self.still_to_come(&old.routine.schedule).is_err();
-                    entry.enabled |= spent;
+                let mut entry = self.routine_entry(id)?;
+                if entry.approved {
+                    self.change_routine(&mut entry, routine)?;
+                } else {
+                    // What the owner saves is theirs, whatever an agent had proposed.
+                    self.first_yes(&mut entry, routine)?;
+                    entry.proposal = None;
                 }
-                entry.routine = routine;
                 entry
             }
             None => {
@@ -177,10 +175,38 @@ impl Engine {
         to_value(&self.routine_shown(entry)?)
     }
 
+    /// Puts `routine` in the place of an approved one.
+    fn change_routine(&self, entry: &mut Entry, routine: RoutineInput) -> Result<(), RpcError> {
+        if routine.schedule != entry.routine.schedule {
+            self.still_to_come(&routine.schedule)?;
+            // A `once` that ran was switched off by that; a new time is a new wish.
+            let spent = matches!(entry.routine.schedule, RoutineSchedule::Once { .. })
+                && self.still_to_come(&entry.routine.schedule).is_err();
+            entry.enabled |= spent;
+            // Nothing in the past runs.
+            entry.handled_until = self.now();
+        }
+        entry.routine = routine;
+        Ok(())
+    }
+
+    /// A proposed routine becomes one of the owner's, switched on from now.
+    fn first_yes(&self, entry: &mut Entry, routine: RoutineInput) -> Result<(), RpcError> {
+        self.still_to_come(&routine.schedule)?;
+        entry.routine = routine;
+        entry.approved = true;
+        entry.enabled = true;
+        entry.handled_until = self.now();
+        Ok(())
+    }
+
     pub(super) async fn routines_enable(&self, p: EnableRoutine) -> ApiResult {
         self.not_an_agent("", NOT_FOR_AGENTS)?;
         let _one = self.routines.starting.lock().await;
         let mut entry = self.routine_entry(&p.id)?;
+        if !entry.approved {
+            return Err(conflict(NOT_APPROVED));
+        }
         if p.on && !entry.enabled {
             self.still_to_come(&entry.routine.schedule)?;
             entry.handled_until = self.now();
@@ -207,7 +233,7 @@ impl Engine {
         let _one = self.routines.starting.lock().await;
         let entry = self.routine_entry(id)?;
         if !entry.approved {
-            return Err(conflict("This routine waits for your approval."));
+            return Err(conflict(NOT_APPROVED));
         }
         let runs = self.store.routine_runs(id).map_err(store_err)?;
         if self.routine_is_active(&runs) {

@@ -3,7 +3,7 @@
 //! A stub until connections can be granted to a session: a run that names one gets no agent, and
 //! so no agent is ever made without the access its prompt counts on.
 
-use super::super::Engine;
+use super::super::{ApiResult, Engine};
 
 impl Engine {
     /// Before an agent is made: why a connection of the run cannot be given, naming it.
@@ -26,5 +26,10 @@ impl Engine {
         _connections: &[String],
     ) -> Result<(), String> {
         Ok(())
+    }
+
+    /// `routines.connections`: none can be saved yet.
+    pub(in crate::engine) fn routines_connections(&self) -> ApiResult {
+        Ok(serde_json::json!([]))
     }
 }

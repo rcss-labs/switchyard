@@ -4,10 +4,14 @@
 mod common;
 
 use chrono::{Local, TimeDelta, Utc};
-use common::direct::{id_of, rig, App, Rig};
+use common::direct::{id_of, notices, rig, App, Rig};
+use common::Client;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use switchyard_core::api::{Api, Scope};
+use switchyard_core::call::Call;
+use switchyard_proto::error_code;
 
 const PROMPT: &str = "Look at the disks.";
 
@@ -429,4 +433,195 @@ async fn what_cannot_be_run_is_not_saved() {
         rig.err("routines.save", json!({"routine": bad})).await;
     }
     assert_eq!(rig.ok("routines.list", json!({})).await, json!([]));
+}
+
+// ----- what agents propose -----
+
+/// Sends one request line on a connection of its own and prints the line that comes back.
+const SEND: &str =
+    r#"$s=IO::Socket::UNIX->new(Peer=>$ARGV[0]) or die; print $s "$ARGV[1]\n"; print scalar <$s>"#;
+
+/// What a process started by this test, and so below the run it claimed, gets for one call.
+async fn from_below(rig: &Rig, method: &str, params: Value) -> Value {
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let mut perl = std::process::Command::new("perl");
+    perl.args(["-MIO::Socket::UNIX", "-e", SEND])
+        .arg(&rig.cfg.socket_path)
+        .arg(request.to_string());
+    let out = tokio::task::spawn_blocking(move || perl.output().unwrap())
+        .await
+        .unwrap();
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("no answer: {}", String::from_utf8_lossy(&out.stderr)))
+}
+
+/// What an agent sends: a routine with this prompt, every day an hour from now.
+fn asked(rig: &Rig, prompt: &str) -> Value {
+    json!({"name": "Disk watch", "prompt": prompt, "schedule": daily(rig),
+           "workspace": {"kind": "own"}, "connections": []})
+}
+
+async fn propose(rig: &mut Rig, id: Option<&str>, prompt: &str) -> Value {
+    let routine = asked(rig, prompt);
+    rig.ok("routines.propose", json!({"id": id, "routine": routine}))
+        .await
+}
+
+/// The id of the routine and the answer that would approve what was proposed.
+fn answer_to(proposed: &Value) -> Value {
+    json!({"id": proposed["id"], "at": proposed["proposal"]["at"]})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proposal_runs_nothing_until_it_is_approved() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let proposed = propose(&mut rig, None, PROMPT).await;
+    let id = id_of(&proposed);
+    assert_eq!(proposed["approved"], false);
+    assert_eq!(proposed["proposal"]["routine"]["prompt"], PROMPT);
+    assert!(proposed.get("next_run").is_none(), "{proposed}");
+    let said = notices(&mut listener, "routine_proposed", 1).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    move_clock(&rig, 61);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(runs(&mut rig, &id).await.is_empty());
+    assert!(sessions(&mut rig).await.is_empty());
+    assert_eq!(shown(&mut rig, &id).await["waits_for_app"], false);
+    rig.err("routines.run_now", json!({"id": id})).await;
+    rig.err("routines.enable", json!({"id": id, "on": true}))
+        .await;
+
+    let approved = rig.ok("routines.approve", answer_to(&proposed)).await;
+    assert_eq!(approved["approved"], true);
+    assert_eq!(approved["enabled"], true);
+    assert!(approved.get("proposal").is_none(), "{approved}");
+    assert!(approved["next_run"].is_string(), "{approved}");
+    // The time that passed before the yes is not run.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(runs(&mut rig, &id).await.is_empty());
+    next_day(&rig);
+    let run = run_is(&mut rig, &id, 1, "running").await;
+    app.hosts(run["session_id"].as_str().unwrap()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proposed_change_leaves_the_approved_version_running() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let schedule = daily(&rig);
+    let id = routine(&mut rig, schedule, json!({})).await;
+    let proposed = propose(&mut rig, Some(&id), "Delete the old logs.").await;
+    assert_eq!(proposed["approved"], true);
+    assert_eq!(proposed["prompt"], PROMPT);
+    move_clock(&rig, 61);
+    let run = run_is(&mut rig, &id, 1, "running").await;
+    let session = run["session_id"].as_str().unwrap().to_string();
+    app.hosts(&session).await;
+    let argv = app.with_yard(&session, |yard| yard.launch().argv);
+    assert!(argv.iter().any(|a| a.contains(PROMPT)), "{argv:?}");
+
+    let kept = rig.ok("routines.reject", answer_to(&proposed)).await;
+    assert_eq!(kept["prompt"], PROMPT);
+    assert!(kept.get("proposal").is_none(), "{kept}");
+
+    let again = propose(&mut rig, Some(&id), "Delete the old logs.").await;
+    let changed = rig.ok("routines.approve", answer_to(&again)).await;
+    assert_eq!(changed["prompt"], "Delete the old logs.");
+    assert!(changed.get("proposal").is_none(), "{changed}");
+
+    // A new routine that is turned down is gone.
+    let new = propose(&mut rig, None, "Look at the logs.").await;
+    let answer = rig.ok("routines.reject", answer_to(&new)).await;
+    assert_eq!(answer, json!({}));
+    let list = rig.ok("routines.list", json!({})).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_proposal_that_was_shown_is_approved() {
+    let mut rig = rig().await;
+    let first = propose(&mut rig, None, PROMPT).await;
+    let id = id_of(&first);
+    let second = propose(&mut rig, Some(&id), "Delete the old logs.").await;
+    for method in ["routines.approve", "routines.reject"] {
+        let (code, why) = rig.err(method, answer_to(&first)).await;
+        assert_eq!(code, i64::from(error_code::CONFLICT), "{why}");
+    }
+    assert_eq!(shown(&mut rig, &id).await["approved"], false);
+    let approved = rig.ok("routines.approve", answer_to(&second)).await;
+    assert_eq!(approved["prompt"], "Delete the old logs.");
+    rig.err("routines.approve", answer_to(&second)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_can_neither_approve_nor_enable_nor_save() {
+    let mut rig = rig().await;
+    let schedule = daily(&rig);
+    let id = routine(&mut rig, schedule, json!({})).await;
+    let proposed = propose(&mut rig, Some(&id), "Delete the old logs.").await;
+    let agent = id_of(&rig.scratch(json!({"agent": "claude"})).await);
+    let _yard = rig.yard(&agent).await;
+    let before = shown(&mut rig, &id).await;
+    let saved = asked(&rig, "Delete the old logs.");
+    for (method, params) in [
+        ("routines.save", json!({"routine": saved})),
+        ("routines.enable", json!({"id": id, "on": false})),
+        ("routines.delete", json!({"id": id})),
+        ("routines.run_now", json!({"id": id})),
+        ("routines.approve", answer_to(&proposed)),
+        ("routines.reject", answer_to(&proposed)),
+    ] {
+        let said = from_below(&rig, method, params).await;
+        assert_eq!(
+            said["error"]["code"],
+            i64::from(error_code::CALLER_REFUSED),
+            "{method}: {said}"
+        );
+    }
+    assert_eq!(shown(&mut rig, &id).await, before);
+    assert!(runs(&mut rig, &id).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_21st_proposal_is_refused() {
+    let mut rig = rig().await;
+    let first = propose(&mut rig, None, PROMPT).await;
+    for _ in 1..20 {
+        propose(&mut rig, None, PROMPT).await;
+    }
+    let one_more = json!({"routine": asked(&rig, PROMPT)});
+    let (_, why) = rig.err("routines.propose", one_more.clone()).await;
+    assert!(why.contains("20"), "{why}");
+    // One that takes the place of another is not one more.
+    let replaced = propose(&mut rig, Some(&id_of(&first)), "Again.").await;
+    rig.ok("routines.reject", answer_to(&replaced)).await;
+    rig.ok("routines.propose", one_more).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_cannot_propose() {
+    let mut rig = rig().await;
+    let params = json!({"routine": asked(&rig, PROMPT)});
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let call = Call::parse("routines.propose", &params).unwrap();
+    let host = Scope::Host("box".into());
+    let refused = engine.call(&host, call).await.unwrap_err();
+    assert_eq!(refused.code, error_code::CALLER_REFUSED, "{refused:?}");
+    assert!(!switchyard_runner::is_link_method("routines.propose"));
+    assert_eq!(rig.ok("routines.list", json!({})).await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_proposes_is_worked_out_from_the_process() {
+    let mut rig = rig().await;
+    let named = json!({"agent": "claude", "name": "Night shift"});
+    let agent = id_of(&rig.scratch(named).await);
+    let _yard = rig.yard(&agent).await;
+    // What the call says about who asks is not looked at.
+    let params = json!({"routine": asked(&rig, PROMPT), "by": "you", "session_id": "other"});
+    let said = from_below(&rig, "routines.propose", params).await;
+    assert_eq!(said["result"]["proposal"]["by"], "Night shift", "{said}");
 }

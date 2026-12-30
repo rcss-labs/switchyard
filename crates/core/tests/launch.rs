@@ -1007,6 +1007,8 @@ async fn the_card_knows_that_the_cli_is_missing() {
 // ----- what agents are told of other agents and of Yumdrake -----
 
 const OPENS: &str = "/usr/bin/true new --repo PATH --name NAME --prompt TEXT";
+/// What an agent of this computer is told of routines, beside how to open agents.
+const ROUTINE: &str = "/usr/bin/true routine add";
 const DEPLOYS: &str = "`yumdrake`";
 
 /// Puts a `yumdrake` command where only the agents' PATH looks, or takes it away.
@@ -1087,6 +1089,7 @@ async fn the_two_new_parts_are_short() {
     assert!(!text.contains("whoami"), "{text}");
     for named in [
         OPENS,
+        ROUTINE,
         "/usr/bin/true list",
         "when the user asks",
         "runs list",
@@ -1155,6 +1158,9 @@ async fn yumdrake_is_told_only_where_its_cli_is() {
             assert_has_the_pair(&launch);
         }
     }
+    // Only an agent of this computer can propose a routine.
+    let there = taught(&launched_on_box(&mut rig, &host).await).expect("no text");
+    assert!(!there.contains("routine add"), "{there}");
     // And never to an agent without the login.
     rig.ok("connectors.disconnect", json!({"name": "yumdrake_agents"}))
         .await;

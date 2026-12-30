@@ -291,6 +291,22 @@ fn servers_save_problem(p: &ServersSaveParams) -> Option<FieldProblem> {
 }
 
 /// 32 lower-case hex digits.
+/// The sizes of a routine, saved or proposed.
+fn routine_ok(r: &switchyard_proto::RoutineInput) -> Result<(), &'static str> {
+    let id_ok = |id: &String| !id.is_empty() && id.len() <= 256;
+    if !(1..=100).contains(&r.name.trim().chars().count()) {
+        Err("name must be 1 to 100 characters")
+    } else if r.prompt.trim().is_empty() || r.prompt.len() > 32 * 1024 {
+        Err("the prompt must be 1 character to 32 KiB")
+    } else if r.id.as_deref().is_some_and(|id| id.len() > 256) {
+        Err("id must be at most 256 characters")
+    } else if r.connections.len() > 100 || !r.connections.iter().all(id_ok) {
+        Err("at most 100 connections")
+    } else {
+        Ok(())
+    }
+}
+
 fn attempt_ok(attempt: &str) -> bool {
     attempt.len() == 32
         && attempt
@@ -452,6 +468,7 @@ calls! {
         InboxRefresh = "inbox.refresh",
         AwsProfiles = "aws.profiles",
         RoutinesList = "routines.list",
+        RoutinesConnections = "routines.connections",
         TemplatesList = "templates.list",
         SettingsGet = "settings.get",
         CredentialsList = "credentials.list",
@@ -571,6 +588,9 @@ calls! {
         RoutinesEnable(switchyard_proto::EnableRoutine) = "routines.enable",
         RoutinesRunNow(IdParams) = "routines.run_now",
         RoutinesRuns(IdParams) = "routines.runs",
+        RoutinesPropose(switchyard_proto::ProposeRoutine) = "routines.propose",
+        RoutinesApprove(switchyard_proto::ProposalAnswer) = "routines.approve",
+        RoutinesReject(switchyard_proto::ProposalAnswer) = "routines.reject",
         TemplatesSave(SaveTemplate) = "templates.save",
         TemplatesDelete(IdParams) = "templates.delete",
         TemplatesSort(IdsParams) = "templates.sort",
@@ -828,19 +848,13 @@ impl Call {
                 bad("id must be 1 to 256 characters and the query at most 256")
             }
             Call::RoutinesEnable(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
-            Call::RoutinesSave(p) => {
-                let r = &p.routine;
-                if !(1..=100).contains(&r.name.trim().chars().count()) {
-                    bad("name must be 1 to 100 characters")
-                } else if r.prompt.trim().is_empty() || r.prompt.len() > 32 * 1024 {
-                    bad("the prompt must be 1 character to 32 KiB")
-                } else if r.id.as_deref().is_some_and(|id| id.len() > 256) {
-                    bad("id must be at most 256 characters")
-                } else if r.connections.len() > 100 || !r.connections.iter().all(|c| id_ok(c)) {
-                    bad("at most 100 connections")
-                } else {
-                    Ok(())
-                }
+            Call::RoutinesSave(p) => routine_ok(&p.routine).or_else(&bad),
+            Call::RoutinesPropose(p) if p.id.as_deref().is_some_and(|id| id.len() > 256) => {
+                bad("id must be at most 256 characters")
+            }
+            Call::RoutinesPropose(p) => routine_ok(&p.routine).or_else(&bad),
+            Call::RoutinesApprove(p) | Call::RoutinesReject(p) if !id_ok(&p.id) => {
+                bad("id must be 1 to 256 characters")
             }
             Call::TemplatesSave(p) => {
                 let t = &p.template;
@@ -1221,6 +1235,21 @@ mod tests {
             ("routines.enable", json!({"id": "x", "on": true})),
             ("routines.run_now", id.clone()),
             ("routines.runs", id.clone()),
+            (
+                "routines.propose",
+                json!({"routine": {"name": "n", "prompt": "p",
+                    "schedule": {"kind": "once", "at": "2027-01-04T09:00"},
+                    "workspace": {"kind": "own"}}}),
+            ),
+            (
+                "routines.approve",
+                json!({"id": "x", "at": "2027-01-04T09:00:00Z"}),
+            ),
+            (
+                "routines.reject",
+                json!({"id": "x", "at": "2027-01-04T09:00:00Z"}),
+            ),
+            ("routines.connections", Value::Null),
             ("templates.list", Value::Null),
             (
                 "templates.save",
