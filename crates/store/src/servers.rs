@@ -178,6 +178,16 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// The sessions that were lent this saved connection.
+    pub fn sessions_granted(&self, saved_id: &str) -> Result<Vec<String>> {
+        let conn = self.reading();
+        let mut stmt = conn.prepare(
+            "SELECT session_id FROM session_grants WHERE saved_id = ?1 ORDER BY session_id",
+        )?;
+        let rows = stmt.query_map([saved_id], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn sessions_with_grants(&self) -> Result<Vec<String>> {
         let conn = self.reading();
         let mut stmt =

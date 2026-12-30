@@ -182,7 +182,8 @@ impl Engine {
             let _turn = self.servers.life.turn.lock().await;
             self.delete_leftovers().await;
         }
-        for id in self.store.sessions_with_servers().unwrap_or_default() {
+        let sessions = self.store.sessions_with_servers().unwrap_or_default();
+        for id in sessions {
             // A session that cannot be read, as one of a later version, is left alone.
             match self.store.get_session(&id) {
                 Ok(None) => self.servers_forget(&id).await,

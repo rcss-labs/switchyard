@@ -3,6 +3,8 @@
 //! The two have tables of their own, and the owner says which one is read, written and deleted
 //! from. What ends with an agent asks for the agent's own rows, so it cannot reach a saved one.
 
+use super::super::askers::Asker;
+use super::super::runs::is_live;
 use super::super::*;
 use super::book::{Row, Stored};
 use switchyard_proto::SAVED_OWNER;
@@ -37,7 +39,61 @@ impl Owner {
     }
 }
 
+/// Who asks about a server.
+pub(super) enum Caller {
+    Agent(Box<Session>),
+    /// The `yard` that Core started for a "Try" in Settings.
+    Try,
+}
+
+impl Caller {
+    /// Whether it may be given a secret at all.
+    pub(super) fn is_live(&self) -> bool {
+        match self {
+            Caller::Agent(session) => is_live(session.state),
+            Caller::Try => true,
+        }
+    }
+
+    pub(super) fn session_id(&self) -> Option<&str> {
+        match self {
+            Caller::Agent(session) => Some(&session.id),
+            Caller::Try => None,
+        }
+    }
+}
+
 impl Engine {
+    /// Who speaks with this session id. The book speaks as `saved`, over the socket that agents
+    /// use too: only while a try of a saved connection runs, and never for an agent's process. At
+    /// any other time it is a session that nobody knows.
+    pub(super) fn servers_caller(&self, session_id: &str) -> Result<Caller, RpcError> {
+        if session_id != SAVED_OWNER {
+            return Ok(Caller::Agent(Box::new(self.session(session_id)?)));
+        }
+        let of_an_agent = || matches!(self.asker(), Asker::Below(_) | Asker::Unreadable);
+        match self.tried_in_book().is_empty() || of_an_agent() {
+            true => Err(not_found("session")),
+            false => Ok(Caller::Try),
+        }
+    }
+
+    /// What a try in Settings reaches: the connections that are tried now, and the servers they
+    /// go through.
+    pub(super) fn tried_rows(&self) -> Result<Vec<Row>, RpcError> {
+        let mut reached = self.tried_in_book();
+        let mut rows = self.own_rows(&Owner::Saved)?;
+        let tried = rows
+            .iter()
+            .filter(|row| reached.contains(&row.stored.server.id));
+        let ways: Vec<String> = tried
+            .filter_map(|row| row.stored.server.through.clone())
+            .collect();
+        reached.extend(ways);
+        rows.retain(|row| reached.contains(&row.stored.server.id));
+        Ok(rows)
+    }
+
     /// The servers in the list of `owner`, and no others: not those an agent was lent.
     pub(super) fn own_rows(&self, owner: &Owner) -> Result<Vec<Row>, RpcError> {
         Ok(match owner {

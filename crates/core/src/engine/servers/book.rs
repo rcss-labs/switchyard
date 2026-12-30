@@ -4,7 +4,7 @@
 use super::super::*;
 use super::database;
 use super::life::finished;
-use super::owner::Owner;
+use super::owner::{Caller, Owner};
 use super::DATABASES_BROUGHT_IN;
 use crate::call::{ServersRefParams, ServersSaveParams};
 use serde::Deserialize;
@@ -13,9 +13,9 @@ use std::time::Duration;
 use switchyard_proto::{
     is_database, CaPrint, HostKey, Server, ServerInput, ServerProblem, Servers, Tls, AUTH_KEY_FILE,
     AUTH_PASSWORD, DATABASE_PROTOCOLS, HOST_KEY_CHANGED, HOST_KEY_NONE, HOST_KEY_OFFERED,
-    LOCAL_HOST, MAX_SERVERS, PROBLEM_FAILED, PROBLEM_HOST_KEY_CHANGED, PROBLEM_HOST_KEY_NEW,
-    PROBLEM_PASSPHRASE, PROBLEM_REFUSED, PROTOCOLS, PROTOCOL_RDP, SAVED_OWNER, STATE_NEEDS_YOU,
-    STATE_NEW, TLS_CA,
+    LOCAL_HOST, MAX_SAVED_SERVERS, MAX_SERVERS, PROBLEM_FAILED, PROBLEM_HOST_KEY_CHANGED,
+    PROBLEM_HOST_KEY_NEW, PROBLEM_PASSPHRASE, PROBLEM_REFUSED, PROTOCOLS, PROTOCOL_RDP,
+    SAVED_OWNER, STATE_NEEDS_YOU, STATE_NEW, TLS_CA,
 };
 use switchyard_secrets::{server_account, Secret};
 use switchyard_store::{SavedServer, StoredServer};
@@ -124,6 +124,10 @@ fn keep_unknown(old: &Value, new: &mut Value, known: &[&str]) {
 }
 
 impl Row {
+    pub(super) fn is_named(&self, name: &str) -> bool {
+        self.stored.server.name.eq_ignore_ascii_case(name)
+    }
+
     fn new(owner: &Owner, position: i64, stored: Stored) -> Row {
         Row {
             owner: owner.clone(),
@@ -207,8 +211,12 @@ fn is_refusal(problem: &ServerProblem) -> bool {
 }
 
 impl Engine {
-    /// The servers that a session can use.
+    /// The servers that a session can use: its own, then those it was lent. What deletes takes
+    /// `own_rows`. For `saved`: what a try in Settings reaches.
     pub(super) fn server_rows(&self, session_id: &str) -> Result<Vec<Row>, RpcError> {
+        if session_id == SAVED_OWNER {
+            return self.tried_rows();
+        }
         self.own_rows(&Owner::session(session_id))
     }
 
@@ -240,7 +248,14 @@ impl Engine {
     }
 
     pub(crate) async fn servers_list(&self, session_id: &str) -> Result<Servers, RpcError> {
-        let session = self.session(session_id)?;
+        let session = match self.servers_caller(session_id)? {
+            Caller::Agent(session) => session,
+            Caller::Try => {
+                let rows = self.tried_rows()?;
+                let servers = rows.into_iter().map(|row| row.stored.server);
+                return Ok(self.book_answer(servers.collect()));
+            }
+        };
         let done = finished(session.state);
         let servers = self
             .server_rows(session_id)?
@@ -248,6 +263,7 @@ impl Engine {
             .map(|row| {
                 let mut server = row.stored.server;
                 server.has_secret &= !done;
+                server.saved = row.owner == Owner::Saved;
                 server
             })
             .collect();
@@ -327,9 +343,9 @@ impl Engine {
             },
             None => None,
         };
-        self.name_and_room(&self.own_rows(owner)?, &id, &input.name, old.is_none())?;
+        self.name_and_room(owner, &id, &input.name, old.is_none())?;
         let rows = self.own_rows(owner)?;
-        if let Some(problem) = database::save_problem(&input, &rows, old.as_ref()) {
+        if let Some(problem) = database::save_problem(&input, &rows, old.as_ref(), owner) {
             return Err(problem);
         }
         let ca = match input.tls.as_ref().and_then(|tls| tls.ca.as_deref()) {
@@ -362,10 +378,10 @@ impl Engine {
         let saved = {
             let _rows = self.servers.book.rows.lock().unwrap();
             let rows = self.own_rows(owner)?;
-            self.name_and_room(&rows, &id, &input.name, old.is_none())
+            self.name_and_room(owner, &id, &input.name, old.is_none())
                 .and_then(|()| {
                     // Again: a server on the way may have gone or changed meanwhile.
-                    if let Some(problem) = database::save_problem(&input, &rows, old) {
+                    if let Some(problem) = database::save_problem(&input, &rows, old, owner) {
                         return Err(problem);
                     }
                     // As it is now: the key may have been offered while the key store answered.
@@ -455,27 +471,43 @@ impl Engine {
         Ok(forgotten)
     }
 
-    /// Upper and lower case do not tell two names apart, and an agent has only so many.
-    fn name_and_room(&self, rows: &[Row], id: &str, name: &str, new: bool) -> Result<(), RpcError> {
-        let others = rows.iter().map(|row| &row.stored.server);
-        if let Some(other) = others
-            .filter(|other| other.id != id)
-            .find(|other| other.name.eq_ignore_ascii_case(name))
-        {
-            return Err(RpcError {
+    /// Upper and lower case do not tell two names apart, also where one is the agent's own and
+    /// one was lent to it. A list has only so many of its own.
+    fn name_and_room(
+        &self,
+        owner: &Owner,
+        id: &str,
+        name: &str,
+        new: bool,
+    ) -> Result<(), RpcError> {
+        let taken = |message: String| {
+            Err(RpcError {
                 data: Some(json!({"field": "name"})),
-                ..conflict(format!(
-                    "This agent already has a server named {}.",
-                    other.name
-                ))
+                ..conflict(message)
+            })
+        };
+        let rows = match owner {
+            Owner::Session(session_id) => self.server_rows(session_id)?,
+            Owner::Saved => self.own_rows(owner)?,
+        };
+        let mut others = rows.iter().filter(|row| row.stored.server.id != id);
+        if let Some(other) = others.find(|other| other.is_named(name)) {
+            let other = &other.stored.server.name;
+            return taken(match owner {
+                Owner::Session(_) => format!("This agent already has a server named {other}."),
+                Owner::Saved => format!("There is already a saved connection named {other}."),
             });
         }
-        if new && rows.len() >= MAX_SERVERS {
-            return Err(conflict(format!(
+        let own = rows.iter().filter(|row| row.owner == *owner).count();
+        match owner {
+            Owner::Session(_) if new && own >= MAX_SERVERS => Err(conflict(format!(
                 "An agent has at most {MAX_SERVERS} servers."
-            )));
+            ))),
+            Owner::Saved if new && own >= MAX_SAVED_SERVERS => Err(conflict(format!(
+                "At most {MAX_SAVED_SERVERS} connections can be saved."
+            ))),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     fn server_save_lock(&self, owner: &Owner, id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -578,7 +610,7 @@ impl Engine {
 
     /// The row goes at once, whatever a save or the key store is doing.
     pub(super) async fn remove_server(&self, owner: &Owner, id: &str) -> Result<(), RpcError> {
-        let entry = {
+        let (entry, lent_to) = {
             let _rows = self.servers.book.rows.lock().unwrap();
             let entry = self.own_row(owner, id)?.stored.entry;
             if let Some(problem) = database::in_the_way(&self.own_rows(owner)?, id) {
@@ -587,16 +619,24 @@ impl Engine {
             if let Some(entry) = &entry {
                 self.store.note_secret_leftover(entry).map_err(store_err)?;
             }
+            // Read before its grants go with it.
+            let lent_to = match owner {
+                Owner::Session(_) => Vec::new(),
+                Owner::Saved => self.store.sessions_granted(id).map_err(store_err)?,
+            };
             match owner {
                 Owner::Session(session_id) => self.store.delete_server(session_id, id),
                 Owner::Saved => self.store.delete_saved_server(id),
             }
             .map_err(store_err)?;
-            entry
+            (entry, lent_to)
         };
         self.server_save_lock_forget(owner, id);
         self.server_memory_forget(owner, id);
         self.list_changed(owner);
+        for session_id in lent_to {
+            self.server_changed(&session_id);
+        }
         // An entry that is being written is noted already and goes when the write is over.
         if let Some(entry) = entry {
             self.server_entry_delete(&entry).await?;
@@ -674,7 +714,9 @@ impl Engine {
     pub(super) fn list_changed(&self, owner: &Owner) {
         match owner {
             Owner::Session(id) => self.server_changed(id),
-            Owner::Saved => self.tell_soon(SAVED_OWNER, Event::SavedServersChanged {}),
+            Owner::Saved => {
+                self.tell_soon(SAVED_OWNER, Event::SavedServersChanged {});
+            }
         }
     }
 

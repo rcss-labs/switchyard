@@ -107,7 +107,7 @@ impl Engine {
 
     /// `{lines}`.
     pub(crate) async fn servers_host_key(&self, p: ServersHostKeyParams) -> ApiResult {
-        let session = self.session(&p.session_id)?;
+        let caller = self.servers_caller(&p.session_id)?;
         let half_a_key = p.key_type.is_some() || p.key.is_some();
         let offered = match (p.key_type, p.key) {
             (Some(key_type), Some(key)) => {
@@ -169,7 +169,7 @@ impl Engine {
             let which = (owner, p.id.clone());
             self.server_key_seen(&which, &p.attempt, (&key, p.revision), is_accepted);
             if !is_accepted {
-                self.server_tell_owner(&session, &which.0, &stored.server);
+                self.server_tell_owner(&caller, &which.0, &stored.server);
             }
         }
         let line = |key_type: &str, key: &str| format!("{} {key_type} {key}", p.asked);

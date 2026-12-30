@@ -3,11 +3,10 @@
 //! A secret goes out once for an attempt (one connection of `yard`), and only after the accepted
 //! key was offered in it. Attempts are kept in memory only.
 
-use super::super::runs::is_live;
 use super::super::*;
 use super::book::{computer_of, settle, FullKey, Of, Stored};
 use super::keys::{accepted_may_change, counts};
-use super::owner::Owner;
+use super::owner::{Caller, Owner};
 use crate::call::{ServersResultParams, ServersSecretParams};
 use chrono::TimeDelta;
 use std::collections::{HashSet, VecDeque};
@@ -198,7 +197,7 @@ impl Engine {
 
     /// `{secret}`.
     pub(crate) async fn servers_secret(&self, p: ServersSecretParams) -> ApiResult {
-        let session = self.session(&p.session_id)?;
+        let caller = self.servers_caller(&p.session_id)?;
         let row = self.server_row(&p.session_id, &p.id)?;
         if row.stored.server.revision != p.revision {
             return Err(changed_since());
@@ -206,9 +205,9 @@ impl Engine {
         let which = of(&row.owner, &p.id);
         let now = self.now();
         self.memory().attempt(which.clone(), &p.attempt, now).asked = true;
-        self.server_hold_unfinished(&session, &which)?;
+        self.server_hold_unfinished(&caller, &which)?;
         let stored = self.server_row(&p.session_id, &p.id)?.stored;
-        if !is_live(session.state) {
+        if !caller.is_live() {
             return Err(kept_back("The session is not running."));
         }
         if let Some(why) = closed(&stored) {
@@ -286,7 +285,7 @@ impl Engine {
                         kind: NoticeKind::CredentialUnavailable,
                         title: format!("The password of {name} is not available"),
                         body: why,
-                        session_id: Some(p.session_id.clone()),
+                        session_id: caller.session_id().map(str::to_string),
                         connector: None,
                         question_id: None,
                     });
@@ -296,10 +295,11 @@ impl Engine {
         }
     }
 
-    /// The agent still runs and the server is still the one that was asked about.
+    /// The agent still runs, or the try, the server is still one it can use, and is still the one
+    /// that was asked about.
     fn unchanged(&self, session_id: &str, id: &str, before: &Stored) -> Result<(), RpcError> {
         let now = self.server_row(session_id, id)?.stored;
-        let same = is_live(self.session(session_id)?.state)
+        let same = self.servers_caller(session_id)?.is_live()
             && closed(&now).is_none()
             && (accepted_may_change(&now.server) || now.accepted == before.accepted)
             && now.server.revision == before.server.revision
@@ -310,7 +310,7 @@ impl Engine {
     }
 
     /// Holds the secret back as after a refusal once too many logins that got it never worked.
-    fn server_hold_unfinished(&self, session: &Session, which: &Of) -> Result<(), RpcError> {
+    fn server_hold_unfinished(&self, caller: &Caller, which: &Of) -> Result<(), RpcError> {
         let now = self.now();
         if self.memory().unfinished(which, now) < UNFINISHED {
             return Ok(());
@@ -327,13 +327,16 @@ impl Engine {
             settle(stored);
             true
         })?;
-        self.server_tell_owner(session, &which.0, &row.stored.server);
+        self.server_tell_owner(caller, &which.0, &row.stored.server);
         Ok(())
     }
 
     /// `{logged_in}`.
     pub(crate) async fn servers_result(&self, p: ServersResultParams) -> ApiResult {
-        let session = self.session(&p.session_id)?;
+        self.server_result(&self.servers_caller(&p.session_id)?, p)
+    }
+
+    pub(super) fn server_result(&self, caller: &Caller, p: ServersResultParams) -> ApiResult {
         let row = self.server_row(&p.session_id, &p.id)?;
         let which = of(&row.owner, &p.id);
         let stored = row.stored;
@@ -372,7 +375,7 @@ impl Engine {
             };
             if unasked {
                 if let Some(found) = writes {
-                    self.server_can_write(&session, &p, &which, found, now)?;
+                    self.server_can_write(caller, &p, &which, found, now)?;
                     return to_value(&ServerResult { logged_in: false });
                 }
                 let text = "It let this user in without asking for the password.";
@@ -384,7 +387,7 @@ impl Engine {
         if let Some(found) = writes {
             let logged_in = self.memory().attempt(which.clone(), &p.attempt, now).ok;
             if logged_in {
-                self.server_can_write(&session, &p, &which, found, now)?;
+                self.server_can_write(caller, &p, &which, found, now)?;
                 return to_value(&ServerResult { logged_in });
             }
         }
@@ -443,7 +446,7 @@ impl Engine {
             (logged_in, counts, no_passphrase, withheld)
         };
         if let Some(found) = writes {
-            self.server_can_write(&session, &p, &which, found, now)?;
+            self.server_can_write(caller, &p, &which, found, now)?;
             return to_value(&ServerResult { logged_in });
         }
         let answer = to_value(&ServerResult { logged_in });
@@ -453,7 +456,10 @@ impl Engine {
         if logged_in && about_the_login {
             return answer;
         }
-        let computer = computer_of(&session);
+        let computer = match caller {
+            Caller::Agent(session) => computer_of(session),
+            Caller::Try => "this computer".into(),
+        };
         let detail = p.detail.as_deref();
         let mut applied = false;
         let row = self.change_server(&p.session_id, &p.id, |stored| {
@@ -553,9 +559,9 @@ impl Engine {
         if outcome == OUTCOME_OK && stored.refused.is_none() {
             self.server_told_forget(&which.0, &p.id);
         } else if outcome != OUTCOME_OK {
-            self.server_hold_unfinished(&session, &which)?;
+            self.server_hold_unfinished(caller, &which)?;
         }
-        self.server_tell_owner(&session, &which.0, &stored.server);
+        self.server_tell_owner(caller, &which.0, &stored.server);
         self.memory().tried.remove(&which);
         answer
     }
@@ -564,7 +570,7 @@ impl Engine {
     /// refusal, whatever else was said of this connection, until the owner acts.
     fn server_can_write(
         &self,
-        session: &Session,
+        caller: &Caller,
         p: &ServersResultParams,
         which: &Of,
         found: &AccessReport,
@@ -596,7 +602,7 @@ impl Engine {
         if applied {
             self.servers_check_reported(which);
         }
-        self.server_tell_owner(session, &which.0, &row.stored.server);
+        self.server_tell_owner(caller, &which.0, &row.stored.server);
         self.memory().tried.remove(which);
         Ok(())
     }
@@ -672,12 +678,16 @@ impl Engine {
     }
 
     /// Tells the owner once that an agent cannot go on with a server without them.
-    pub(super) fn server_tell_owner(&self, session: &Session, owner: &Owner, server: &Server) {
+    pub(super) fn server_tell_owner(&self, caller: &Caller, owner: &Owner, server: &Server) {
         let Some(problem) = server
             .problem
             .as_ref()
             .filter(|_| server.state == STATE_NEEDS_YOU)
         else {
+            return;
+        };
+        // What a try in Settings finds is shown there.
+        let Caller::Agent(session) = caller else {
             return;
         };
         let which = of(owner, &server.id);

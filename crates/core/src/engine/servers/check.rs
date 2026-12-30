@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::book::{settle, Of};
-use super::owner::Owner;
+use super::owner::{Caller, Owner};
 use super::DATABASES_BROUGHT_IN;
 use crate::call::{ServersRefParams, ServersResultParams};
 use std::collections::{HashMap, HashSet};
@@ -51,9 +51,20 @@ impl Engine {
     pub(crate) async fn servers_try(&self, p: ServersRefParams) -> Result<Servers, RpcError> {
         let session = self.session(&p.session_id)?;
         self.try_refusal(&session, &p.id)?;
-        let name = self.server_of(&p).await?.name;
         let owner = Owner::session(&p.session_id);
-        let key = (owner.clone(), p.id.clone());
+        self.try_server(&owner, &p.id, &session.host).await?;
+        self.servers_list(&p.session_id).await
+    }
+
+    /// Runs the check of a server in the list of `owner`, on `host`.
+    pub(super) async fn try_server(
+        &self,
+        owner: &Owner,
+        id: &str,
+        host: &str,
+    ) -> Result<(), RpcError> {
+        let name = self.own_row(owner, id)?.stored.server.name;
+        let key = (owner.clone(), id.to_string());
         {
             let mut trying = self.servers.check.trying.lock().unwrap();
             if trying.contains_key(&key) {
@@ -62,20 +73,27 @@ impl Engine {
             trying.insert(key.clone(), false);
         }
         let trying = Trying(self, key);
-        self.servers_clear_refusal(&owner, &p.id)?;
-        self.forget_access(&owner, &p.id)?;
-        let before = self.server_of(&p).await?;
-        let ws = self.workspace(&session.host)?;
-        let ended = ws.server_check(&p.session_id, &name).await;
+        self.servers_clear_refusal(owner, id)?;
+        self.forget_access(owner, id)?;
+        let before = self.own_row(owner, id)?.stored.server;
+        let ws = self.workspace(host)?;
+        let ended = ws.server_check(owner.name(), &name).await;
         let reported = self.servers.check.trying.lock().unwrap().get(&trying.1) == Some(&true);
         if !reported {
             let why = match ended {
                 Ok(_) => "The check ended without saying how it went.".to_string(),
                 Err(e) => e.0,
             };
-            self.check_broke(&p, before.revision, &why).await?;
+            self.check_broke(owner, id, before.revision, &why)?;
         }
-        self.servers_list(&p.session_id).await
+        Ok(())
+    }
+
+    /// The saved connections whose try runs now.
+    pub(super) fn tried_in_book(&self) -> HashSet<String> {
+        let trying = self.servers.check.trying.lock().unwrap();
+        let of_book = trying.keys().filter(|(owner, _)| *owner == Owner::Saved);
+        of_book.map(|(_, id)| id.clone()).collect()
     }
 
     /// Why no try can run now. A database needs a newer Runner than a server does.
@@ -121,14 +139,15 @@ impl Engine {
     }
 
     /// A check that reported nothing has left the server as it was; this says what became of it.
-    async fn check_broke(
+    fn check_broke(
         &self,
-        p: &ServersRefParams,
+        owner: &Owner,
+        id: &str,
         revision: u64,
         why: &str,
     ) -> Result<(), RpcError> {
         // Changed meanwhile: the check was of what the server was before.
-        if self.server_of(p).await?.revision != revision {
+        if self.own_row(owner, id)?.stored.server.revision != revision {
             return Ok(());
         }
         let (outcome, detail) = match why.contains("did not end within") {
@@ -138,17 +157,21 @@ impl Engine {
                 (OUTCOME_FAILED, plain.collect())
             }
         };
-        self.servers_result(ServersResultParams {
-            session_id: p.session_id.clone(),
-            id: p.id.clone(),
+        let caller = match owner {
+            Owner::Session(session_id) => self.servers_caller(session_id)?,
+            Owner::Saved => Caller::Try,
+        };
+        let result = ServersResultParams {
+            session_id: owner.name().to_string(),
+            id: id.to_string(),
             // Core's own word on the check, of no connection `yard` made.
             attempt: uuid::Uuid::new_v4().simple().to_string(),
             revision,
             outcome: outcome.into(),
             detail: Some(detail),
             access: None,
-        })
-        .await?;
+        };
+        self.server_result(&caller, result)?;
         Ok(())
     }
 
