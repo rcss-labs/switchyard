@@ -26,6 +26,86 @@ pub fn the_routines() {
     a_notice_of_a_proposal_leads_to_it();
     what_cannot_be_read_is_said_and_holds_the_approval();
     the_form_chooses_nothing_by_itself();
+    an_answer_waits_when_the_cards_above_change();
+    a_lent_connection_is_only_shown();
+}
+
+fn off(screen: &Screen, names: &[&str]) {
+    for name in names {
+        assert!(!screen.get::<gtk::Button>(name).is_sensitive(), "{name}");
+    }
+}
+
+fn ready(screen: &Screen, names: &[&str]) {
+    screen.until("the buttons", |s| {
+        names
+            .iter()
+            .all(|name| s.get::<gtk::Button>(name).is_sensitive())
+    });
+}
+
+fn an_answer_waits_when_the_cards_above_change() {
+    let (screen, _page) = page(|data| {
+        two(data);
+        let fake = data.routines.as_mut().unwrap();
+        fake.list[0].proposal = Some(proposal("morning", "Look at FIX-2."));
+    });
+    let second = ["sy-routine-approve:r2", "sy-routine-reject:r2"];
+    off(&screen, &second);
+    ready(&screen, &second);
+    screen.press("sy-routine-reject:r1", "the first to be answered", |s| {
+        !s.there("sy-routine-proposal:r1")
+    });
+    off(&screen, &second);
+    ready(&screen, &second);
+    screen.close();
+}
+
+fn a_lent_connection_is_only_shown() {
+    let mut held = None;
+    let screen = rig(two, |ctx| {
+        let tab = crate::servers_tab::ServersTab::new(ctx.clone());
+        held = Some(tab.clone());
+        let controller = ctx.controller.clone();
+        let root = tab.root.clone().upcast();
+        (root, Box::new(move || tab.refresh(&controller.snapshot())))
+    });
+    let agent = screen
+        .controller
+        .snapshot()
+        .agents
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let mut list = app_core::testing::database_servers();
+    list.servers.truncate(1);
+    let mut lent = list.servers[0].clone();
+    lent.id = "s9".into();
+    lent.saved = true;
+    list.servers.push(lent);
+    screen
+        .core
+        .data()
+        .servers
+        .as_mut()
+        .unwrap()
+        .lists
+        .insert(agent.clone(), list);
+    held.unwrap().set_agent(&agent);
+    screen.until("both rows", |s| s.there("sy-server:s9"));
+    let own = screen.words("sy-server:s1");
+    assert!(!own.contains("Settings, Connections"), "{own}");
+    assert!(screen.there("sy-server-edit:s1"));
+    let lent = screen.words("sy-server:s9");
+    assert!(
+        lent.contains("Saved in Settings, Connections. Change it there."),
+        "{lent}"
+    );
+    for word in ["accept", "open", "try", "edit", "remove"] {
+        assert!(!screen.there(&format!("sy-server-{word}:s9")), "{word}");
+    }
+    screen.close();
 }
 
 fn what_cannot_be_read_is_said_and_holds_the_approval() {
@@ -64,8 +144,17 @@ fn what_cannot_be_read_is_said_and_holds_the_approval() {
     assert!(!screen
         .get::<gtk::Button>("sy-routine-approve:r2")
         .is_sensitive());
+    // Long enough that only the new names can hold it again.
+    off(&screen, &["sy-routine-approve:r2"]);
+    assert!(screen
+        .get::<gtk::Button>("sy-routine-reject:r2")
+        .is_sensitive());
+    std::thread::sleep(std::time::Duration::from_millis(1000));
     screen.core.data().failing_methods.clear();
-    screen.click("sy-routine-retry:r2");
+    screen.press("sy-routine-retry:r2", "the names", |s| {
+        !s.there("sy-routine-unread")
+    });
+    off(&screen, &["sy-routine-approve:r2", "sy-routine-reject:r2"]);
     screen.until("Approve", |s| {
         s.get::<gtk::Button>("sy-routine-approve:r2").is_sensitive()
     });
@@ -239,6 +328,15 @@ impl Screen {
         self.settle();
     }
 
+    /// Clicks and waits no longer than it takes: what holds for a second is still to be seen.
+    fn press(&self, name: &str, what: &str, done: impl Fn(&Screen) -> bool) {
+        self.get::<gtk::Button>(name).emit_clicked();
+        pump_until(what, || {
+            (self.refresh)();
+            done(self)
+        });
+    }
+
     fn set(&self, name: &str, text: &str) {
         self.get::<gtk::Widget>(name)
             .dynamic_cast::<gtk::Editable>()
@@ -383,6 +481,7 @@ fn each_button_sends_what_its_card_shows() {
     screen.close();
 
     let (screen, _page) = page(two);
+    ready(&screen, &["sy-routine-reject:r2"]);
     screen.click("sy-routine-reject:r2");
     let rejected = screen.asked(METHOD_ROUTINES_REJECT);
     assert_eq!(rejected, json!({"id": "r2", "at": PROPOSED_AT}));

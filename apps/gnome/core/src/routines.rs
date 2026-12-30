@@ -90,7 +90,8 @@ impl Part {
 fn hidden(c: char) -> bool {
     (c.is_control() && c != '\t')
         || matches!(c,
-            '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+            '\u{ad}' | '\u{34f}' | '\u{115f}'..='\u{1160}' | '\u{3164}' | '\u{fe00}'..='\u{fe0e}'
+            | '\u{ffa0}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
             | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
             | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
@@ -356,6 +357,8 @@ pub struct Draft {
     /// Of a run that is once: "2027-01-04" and "09:00".
     pub date: String,
     pub time: String,
+    /// The `once` as it was saved: left as it is, it may have passed.
+    saved_once: Option<String>,
     /// None: the default agent, of whenever it runs.
     pub agent: Option<Kind>,
     pub host: String,
@@ -383,6 +386,7 @@ impl Draft {
             times: vec!["09:00".into()],
             date: once.format("%Y-%m-%d").to_string(),
             time: once.format("%H:%M").to_string(),
+            saved_once: None,
             agent: Some(match agent == Kind::OPENCODE {
                 true => Kind::CLAUDE,
                 false => agent,
@@ -410,6 +414,7 @@ impl Draft {
             }
             RoutineSchedule::Once { at } => {
                 draft.repeats = false;
+                draft.saved_once = Some(at.clone());
                 if let Some((date, time)) = at.split_once('T') {
                     draft.date = date.into();
                     draft.time = time.into();
@@ -507,7 +512,12 @@ impl Draft {
         } else {
             match self.once() {
                 None => return Some("Write the date as 2027-01-04 and the time as 09:00."),
-                Some(once) if once <= now.naive_local() => return Some("That time has passed."),
+                Some(once) if once <= now.naive_local() => {
+                    let sent = once.format("%Y-%m-%dT%H:%M").to_string();
+                    if self.saved_once.as_ref() != Some(&sent) {
+                        return Some("That time has passed.");
+                    }
+                }
                 Some(_) => {}
             }
         }
@@ -657,6 +667,13 @@ mod tests {
             '\u{202e}',
             '\u{7}',
             '\u{61c}',
+            '\u{3164}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{ffa0}',
+            '\u{34f}',
+            '\u{fe00}',
+            '\u{fe0e}',
         ];
         for c in hidden {
             let mut input = input_of(&routine("r1", "nightly"));
@@ -667,5 +684,19 @@ mod tests {
             assert_eq!(rows[0].after, format!("a{code}b"));
             assert_eq!(rows[1].after, format!("one\n\tt{code}wo"));
         }
+    }
+
+    #[test]
+    fn a_used_up_once_can_be_saved_while_its_time_is_left_alone() {
+        let now = Local::now();
+        let mut kept = routine("r1", "nightly");
+        kept.schedule = RoutineSchedule::Once {
+            at: "2000-01-01T09:00".into(),
+        };
+        let mut draft = Draft::of(&input_of(&kept), now);
+        draft.prompt = "another".into();
+        assert_eq!(draft.problem(now), None);
+        draft.time = "10:00".into();
+        assert_eq!(draft.problem(now), Some("That time has passed."));
     }
 }

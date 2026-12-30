@@ -52,7 +52,7 @@ impl Controller {
                             part.proposal_at = times;
                             part.error = None;
                         }
-                        Err(e) => part.error = Some(e.user_message()),
+                        Err(e) => part.error = Some(e.to_string()),
                     }
                 });
                 for id in opened {
@@ -90,7 +90,7 @@ impl Controller {
                         s.routines.saved_error = None;
                     }
                     Ok(_) => {}
-                    Err(e) => s.routines.saved_error = Some(e.user_message()),
+                    Err(e) => s.routines.saved_error = Some(e.to_string()),
                 });
             },
         );
@@ -129,7 +129,7 @@ impl Controller {
                         s.routines.runs.insert(of, Arc::new(runs));
                     }
                     Err(e) => {
-                        s.routines.problems.insert(of, e.user_message());
+                        s.routines.problems.insert(of, e.to_string());
                     }
                 });
             },
@@ -153,7 +153,7 @@ impl Controller {
             this.update(|s| {
                 s.routines.busy.remove(&of);
                 if let Err(e) = result {
-                    s.routines.problems.insert(of, e.user_message());
+                    s.routines.problems.insert(of, e.to_string());
                 }
             });
             this.load_routines();
@@ -243,5 +243,32 @@ mod tests {
         core.push_event(&Event::RoutinesChanged {});
         until("nothing", || said().is_none());
         assert_eq!(controller.snapshot().routines.error, None);
+    }
+
+    #[test]
+    fn a_conflict_is_said_in_cores_own_words() {
+        let (_dir, _core, controller) = rig(|data| {
+            let mut proposed = routine("r1", "nightly");
+            proposed.proposal = Some(RoutineProposal {
+                by: "fix".into(),
+                at: "2027-01-02T10:00:00Z".parse().unwrap(),
+                routine: crate::routines::input_of(&proposed),
+            });
+            let fake = data.routines.as_mut().unwrap();
+            fake.list = vec![proposed];
+            fake.refuse_run = Some("It is already running.".into());
+        });
+        until("the list", || controller.snapshot().routines.list.is_some());
+        let problem = || controller.snapshot().routines.problems.get("r1").cloned();
+        let params = json!({"id": "r1", "at": "2027-01-01T00:00:00Z"});
+        controller.change_routine("r1", METHOD_ROUTINES_APPROVE, params);
+        until("the refusal", || problem().is_some());
+        assert_eq!(problem().unwrap(), "The proposal has changed.");
+        let params = json!({"id": "r1"});
+        controller.change_routine("r1", METHOD_ROUTINES_RUN_NOW, params);
+        until("the other refusal", || {
+            problem().is_some_and(|p| p != "The proposal has changed.")
+        });
+        assert_eq!(problem().unwrap(), "It is already running.");
     }
 }

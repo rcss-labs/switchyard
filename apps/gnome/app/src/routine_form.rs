@@ -511,7 +511,7 @@ impl Form {
             .iter()
             .map(|s| (s.id.clone(), connection_label(s)))
             .collect();
-        if offered.is_empty() && chosen.is_empty() {
+        if self.known && offered.is_empty() && chosen.is_empty() {
             self.connections
                 .append(&text(NONE_SAVED, "sy-conn-quiet caption"));
         }
@@ -567,7 +567,7 @@ impl Form {
                         form.dialog.close();
                     }
                     Err(e) => {
-                        form.refusal.set_text(&shown(&e.user_message()));
+                        form.refusal.set_text(&shown(&e.to_string()));
                         form.refusal.set_visible(true);
                         form.draw();
                     }
