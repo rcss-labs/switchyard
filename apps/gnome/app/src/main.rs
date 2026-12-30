@@ -9,6 +9,10 @@ mod attach_ui;
 mod aws_card;
 #[cfg(test)]
 mod aws_tests;
+mod boards_page;
+mod boards_setting;
+#[cfg(test)]
+mod boards_tests;
 mod branches_page;
 mod bundle_tell;
 mod bundles_tab;

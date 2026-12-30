@@ -139,6 +139,11 @@ pub struct AppState {
     pub capabilities: Vec<String>,
     /// The six instruments on agents: what is shown of them.
     pub insight: crate::insight::Insight,
+    /// The chosen Jira boards, read while their page is shown. `None` before the first answer.
+    pub boards: Option<Vec<switchyard_proto::BoardView>>,
+    /// Why the boards could not be listed; the older ones stay.
+    pub boards_error: Option<String>,
+    pub(crate) boards_asked: u64,
     /// What the plan screen shows; read only while it is on screen.
     pub plan: Option<std::sync::Arc<crate::plan::Read>>,
     /// Why the plan could not be read; its screen says it.
@@ -285,6 +290,9 @@ impl Default for AppState {
             connections: 0,
             disk: Default::default(),
             capabilities: vec![],
+            boards: None,
+            boards_error: None,
+            boards_asked: 0,
             plan: None,
             plan_error: None,
             tunnels: None,
@@ -727,6 +735,7 @@ impl AppState {
             Event::ProjectsChanged {} | Event::CollisionsChanged {} => None,
             // The controller reads the plan again while it is on screen.
             Event::PlanChanged {} => None,
+            Event::BoardsChanged { .. } => None,
             // The controller reads what is shown again.
             Event::BranchesChanged {} | Event::RunningChanged {} | Event::ToolboxChanged { .. } => {
                 None

@@ -123,6 +123,7 @@ pub enum UiCommand {
     OpenMachine,
     OpenBranches,
     OpenPlan,
+    OpenBoards,
     OpenTimeline,
     OpenLogs,
     /// A file, on this computer or a host, in the reader for big logs.

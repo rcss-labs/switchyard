@@ -40,6 +40,7 @@ public final class FakeCoreState: @unchecked Sendable {
     public var connectorsEnabled = true
     public var aws = FakeAws()
     public var calendar = FakeCalendar()
+    public var boards = FakeBoards()
     public var connectEnabled = true
     public var silentConnectors = false
     public var savedSettingsKeys: [[String]] = []
@@ -431,8 +432,9 @@ public final class FakeCoreState: @unchecked Sendable {
             if readyEnabled { capabilities.append(.string(Capabilities.ticketCheck)) }
             if progressEnabled { capabilities.append(.string(Capabilities.progress)) }
             if lock.withLock({ aws.offered }) { capabilities.append(.string(Capabilities.awsInbox)) }
-            // Calendar and held notifications
+        // Calendar and held notifications
             capabilities += lock.withLock { calendar.capabilities }.map(JSONValue.string)
+            if lock.withLock({ boards.offered }) { capabilities.append(.string(Capabilities.jiraBoards)) }
             return capabilities.isEmpty ? ["version": "0.1.0-fake"] : ["version": "0.1.0-fake", "capabilities": .array(capabilities)]
         case "terminals.register":
             guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: terminals.register") }
@@ -653,6 +655,7 @@ public final class FakeCoreState: @unchecked Sendable {
             lock.withLock { hosts.removeAll { $0.name == n } }
             return [:]
         case "aws.profiles": return try handleAwsProfiles()
+        case let m where m.hasPrefix("boards."): return try handleBoards(method: m, params: params)
         // Calendar and held notifications
         case let m where m.hasPrefix("calendar.") || m.hasPrefix("hold."): return try handleCalendar(method: m, params: params)
         case "connectors.list", "connectors.set_token", "connectors.connect", "connectors.check", "connectors.disconnect", "connectors.test_query":

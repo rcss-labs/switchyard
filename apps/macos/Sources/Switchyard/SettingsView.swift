@@ -138,7 +138,10 @@ private struct SourcesPane: View {
     var body: some View {
         @Bindable var drafts = store.settingsDrafts
         SettingsColumn(heading: "Sources", sub: "Where inbox items come from. Tokens are never shown again. Core keeps them in your secret store.") {
-            ConnectorCardSection(service: .jira, draft: $draft) { JqlField(jql: $draft.jiraJql) }
+            ConnectorCardSection(service: .jira, draft: $draft) {
+                JqlField(jql: $draft.jiraJql)
+                if store.boards.supported { JiraBoardsField(draft: $draft) }
+            }
             ConnectorCardSection(service: .github, draft: $draft) {}
             ConnectorCardSection(service: .slack, draft: $draft) {
                 TextField("Trigger emoji", text: $draft.slackTriggerEmoji, prompt: Text("robot_face"))

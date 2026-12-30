@@ -125,7 +125,7 @@ fn follow_kind(
 }
 
 /// Known repositories as a quick pick that fills the path entry.
-fn repo_picker(state: &AppState, entry: &adw::EntryRow) -> Option<adw::ComboRow> {
+pub(crate) fn repo_picker(state: &AppState, entry: &adw::EntryRow) -> Option<adw::ComboRow> {
     if state.repos.is_empty() {
         return None;
     }
