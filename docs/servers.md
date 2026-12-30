@@ -272,7 +272,23 @@ The password is stored only on your computer. At each login it travels to the ho
 
 The host needs a Switchyard that knows servers. Until then the panel says **Update Switchyard on NAME to use servers.** and shows the command. A Switchyard that knows servers but not databases gets **Update Switchyard on NAME to use databases.**
 
+## Saved connections
+
+**Settings, Connections** keeps SSH servers and databases for no agent in particular, so that you type a login once and a routine can use it. The form, the ways to sign in, the key that you accept and what happens after a refused login are as described above. There is no RDP here: an agent cannot work with it. You can save 100.
+
+- **Its password stays.** It is in your key store until you delete the connection, press **Forget** or change the way to sign in. It is not deleted when an agent finishes, unlike the password of an agent's own server.
+- **Try** needs no agent. It connects from this computer.
+- **An agent gets only the connections chosen for it,** and uses them by name like its own servers. They stand in its list too, but you change them only in Settings. A change there counts at once for every agent that has the connection.
+- What an agent's login finds, such as a changed key or a refused password, is shown in Settings, and the password is held back from every agent until you act.
+- When the agent finishes or is removed, it loses the connection. The connection itself stays.
+- A database that goes through a server can only be given to an agent together with that server.
+- Only agents on this computer can use saved connections.
+
+What the list does not protect, [below](#what-this-does-not-protect), is true here too, and matters more: these passwords are there also when you are not.
+
 ## When passwords are deleted
+
+This is about an agent's own servers. The password of a [saved connection](#saved-connections) stays until you delete it.
 
 A saved password or passphrase is deleted when you:
 
@@ -308,7 +324,8 @@ The agent is not shown the password, and it is in no chat, log, command line or 
 
 - on the computer where Switchyard runs, it can ask Switchyard directly, as the app does: add or change servers, accept a key, end the hold after a refused login, and get a password;
 - from a host it cannot add a server or accept a key, but it can ask the way the login helper does and get the password of its servers;
-- it can read your key store with your system's own tools;
+- it can read your key store with your system's own tools, also the passwords of [saved connections](#saved-connections) that it was not given;
+- Switchyard refuses to show, try or change saved connections for an agent, but a program that hides that an agent started it can ask as the app does;
 - it can run plain `ssh` to any machine that your own keys open, listed or not;
 - the rule that only you open a desktop is a rule for the agent, not a barrier.
 
@@ -343,6 +360,9 @@ The agent is not shown the password, and it is in no chat, log, command line or 
 | Update Switchyard on COMPUTER to use servers. | Update the host. |
 | This agent is finished. Its passwords are deleted. | Nothing can be used for it any more. |
 | This agent already has a server named NAME. | Take another name. Capitals do not count. |
+| There is already a saved connection named NAME. | Take another name. Capitals do not count. |
+| AGENT uses this connection and has a server of its own named NAME. | Take another name, or rename that agent's server. |
+| This connection is saved in Settings. Change it there. | Open **Settings, Connections**. |
 | Put the user name and the port into their own fields. | Do so. |
 | The database refused the login. | Check the user name and password on the server. Then press **Try**, or edit the login and save. |
 | This login can write: WHAT. Use a login that can only read. | [Make a login that can only read](#make-a-login-that-can-only-read), then **Try**. |
@@ -387,5 +407,7 @@ A jump host that asks for a password shows **The connection failed.** in the app
 ## Before you go back to an older version
 
 Remove the servers from your agents first. An older Switchyard ignores them, so their passwords stay in the key store until a newer one starts again and clears them.
+
+An older Switchyard does not show saved connections and does not delete them. They and their passwords are there again when a newer one starts. Delete them first if you do not want that.
 
 A database is a server too. An older Switchyard shows a database as a server of an unknown protocol.
