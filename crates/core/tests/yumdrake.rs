@@ -950,6 +950,24 @@ async fn a_failure_that_is_not_listed_replaces_none() {
 }
 
 #[tokio::test]
+async fn another_login_starts_the_moment_anew() {
+    let mut rig = rig().await;
+    let on = rig.everyone(true).await["yumdrake_everyone_since"].clone();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    rig.connect("yumdrake.test", TOKEN).await;
+    let since = rig.ok("settings.get", Value::Null).await["yumdrake_everyone_since"].clone();
+    assert_eq!(since, on, "the same login again");
+    // Else all that failed for others in the last days would come at once.
+    rig.connect("yumdrake.test", OTHER).await;
+    let other_user = rig.ok("settings.get", Value::Null).await["yumdrake_everyone_since"].clone();
+    assert!(other_user.as_str() > on.as_str(), "{other_user} {on}");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    rig.connect("other.test", OTHER).await;
+    let moved = rig.ok("settings.get", Value::Null).await["yumdrake_everyone_since"].clone();
+    assert!(moved.as_str() > other_user.as_str(), "{moved}");
+}
+
+#[tokio::test]
 async fn the_moment_is_cores_own_and_stays_until_it_is_switched_off() {
     let mut rig = rig().await;
     let on = rig.everyone(true).await["yumdrake_everyone_since"].clone();

@@ -165,7 +165,10 @@ QVariant InboxTraits::data(const SourceItem &s, int role)
     }
     case InboxRole::ChipTone: return s.detail.value("chips").toArray().first().toObject().value("tone").toString("neutral");
     case InboxRole::DigestState: return s.detail.value("digest").toObject().value("state").toString();
-    case InboxRole::Preview: return markdownPreview(s.body);
+    case InboxRole::Preview:
+        // A run has no text; one of somebody else says whose it is (its second chip).
+        if (s.source == SourceKind::Yumdrake) return s.detail.value("chips").toArray().at(1).toObject().value("text").toString();
+        return markdownPreview(s.body);
     case InboxRole::ReadableId: return readableId(s);
     case Qt::DisplayRole: return s.title;
     }

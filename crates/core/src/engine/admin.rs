@@ -103,7 +103,8 @@ impl Engine {
         self.aws_keep_source(&mut settings);
         let previous = self.settings();
         // Never from the request: failures count from the moment the switch went on.
-        let since = previous.yumdrake_everyone_since;
+        let same_server = previous.yumdrake_url == settings.yumdrake_url;
+        let since = previous.yumdrake_everyone_since.filter(|_| same_server);
         settings.yumdrake_everyone_since = settings
             .yumdrake_everyone
             .then(|| since.unwrap_or_else(|| self.now()));

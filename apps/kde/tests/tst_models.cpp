@@ -169,6 +169,11 @@ private slots:
         QCOMPARE(ids(&filter, "itemId"), QStringList{"y"});
         QCOMPARE(ids(&filter, "readableId"), QStringList{"#4812"});
         QCOMPARE(readableId(run), QString("#4812"));
+        QCOMPARE(ids(&filter, "preview"), QStringList{""});
+        // A run of somebody else names them, as plain text.
+        run.detail = QJsonObject{{"chips", QJsonArray{QJsonObject{{"text", "Failed"}}, QJsonObject{{"text", "Bo *Example*"}}}}};
+        inbox.setAll({run, j});
+        QCOMPARE(ids(&filter, "preview"), QStringList{"Bo *Example*"});
     }
 
     void anAgentStartedOnARunIsNotNamedByItsWholeId()

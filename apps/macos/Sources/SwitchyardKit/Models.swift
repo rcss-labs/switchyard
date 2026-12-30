@@ -175,6 +175,8 @@ public struct TokenUsage: Codable, Sendable, Equatable, Hashable {
 }
 
 public extension SourceItem {
+    /// Who started a run of somebody else: its second chip. nil for the owner's own, and for other sources.
+    var startedBy: String? { source == .yumdrake ? detail?.chips.dropFirst().first?.text : nil }
     /// The ticket, pull request or run number. A Slack message has only ids that nobody reads.
     var number: String? {
         switch source {

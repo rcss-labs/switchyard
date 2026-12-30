@@ -84,4 +84,17 @@ import FakeCoreKit
         edit(&copy)
         return copy
     }
+
+    @Test func aRunOfSomebodyElseNamesThemInTheList() throws {
+        func item(_ source: String, _ chips: String) throws -> SourceItem {
+            try CoreJSON.decoder.decode(SourceItem.self, from: Data(#"""
+            {"id":"i","source":"\#(source)","external_id":"yum.example.com/2/12","url":"","title":"t","body":"","status":"failed","seen":false,
+             "dismissed":false,"changes":[],"updated_at":"2026-12-30T10:00:00Z","detail":{"type_label":"Deploy","chips":[\#(chips)]}}
+            """#.utf8))
+        }
+        let failed = #"{"text":"Failed","tone":"bad"}"#, name = #"{"text":"Bo Example","tone":"neutral"}"#
+        #expect(try item("yumdrake", "\(failed),\(name)").startedBy == "Bo Example")
+        #expect(try item("yumdrake", failed).startedBy == nil)
+        #expect(try item("jira", "\(failed),\(name)").startedBy == nil)
+    }
 }
