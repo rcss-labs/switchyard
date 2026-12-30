@@ -79,6 +79,17 @@ impl Screen {
         self.settle();
     }
 
+    fn menu(&self, key: &str) -> gtk::MenuButton {
+        named(&self.root(), &format!("sy-ticket-menu-{key}"))
+            .downcast()
+            .unwrap()
+    }
+
+    fn open_menu(&self, key: &str) {
+        self.menu(key).popup();
+        self.settle();
+    }
+
     fn sent(&self, method: &str) -> Vec<serde_json::Value> {
         let data = self.core.data();
         data.requests
@@ -226,6 +237,10 @@ fn two_boards_can_be_switched_and_a_ticket_leads_to_jira_and_its_agent() {
     choice.set_selected(1);
     screen.until("the other board", |s| s.there("sy-ticket-WEB-1"));
     assert!(!screen.there("sy-ticket-FIX-1"));
+    screen.until("the other board read from Jira", |s| {
+        s.sent("boards.refresh")
+            .contains(&serde_json::json!({"id": 2}))
+    });
     choice.set_selected(0);
     screen.settle();
 
@@ -243,6 +258,7 @@ fn a_ticket_with_an_agent_opens_it_and_a_change_is_read_again() {
     let screen = screen(|_| {});
     let agent = screen.agent.clone();
     screen.core.data().boards.as_mut().unwrap().existing_agent = Some(agent.clone());
+    screen.open_menu("FIX-1");
     screen.click("sy-ticket-send-FIX-1");
     screen.until("the agent to be opened", |s| {
         s.ctx
@@ -335,6 +351,193 @@ fn the_boards_of_the_jira_card_are_chosen_and_saved() {
     controller.stop();
 }
 
+const MARKUP: &str = "<a href=\"https://x.example.com\">Fix</a> & <b>more";
+
+fn needs_repository(title: &str) -> BoardSend {
+    BoardSend {
+        key: "FIX-2".into(),
+        title: title.into(),
+        step: SendStep::Repository,
+        state: SendState::NeedsYou,
+        problem: None,
+        session_id: None,
+        suggestion: None,
+    }
+}
+
+fn says(root: &gtk::Widget, words: &str) -> bool {
+    !all(root, &|w| {
+        w.downcast_ref::<gtk::Label>()
+            .is_some_and(|l| l.text().contains(words))
+    })
+    .is_empty()
+}
+
+fn a_title_with_markup_is_shown_as_text_in_both_dialogs() {
+    let screen = screen(|data| {
+        let view = &mut data.boards.as_mut().unwrap().views[0];
+        view.sends.push(needs_repository(MARKUP));
+        data.inbox[0].title = MARKUP.into();
+    });
+    screen.click("sy-send-choose-FIX-2");
+    let dialog = screen.page.chooser().expect("the dialog");
+    assert!(says(dialog.upcast_ref(), MARKUP), "the board's dialog");
+    dialog.force_close();
+    screen.until("the inbox", |s| !s.controller.snapshot().inbox.is_empty());
+    let id = screen.core.data().inbox[0].id.clone();
+    let dialog = crate::dialogs::send_to_agent(&screen.ctx, &screen.window, &id).unwrap();
+    pump_until_idle();
+    assert!(says(dialog.upcast_ref(), MARKUP), "the Inbox's dialog");
+    dialog.force_close();
+    screen.close();
+}
+
+fn without_a_suggestion_no_repository_is_chosen() {
+    let screen = screen(|data| {
+        let view = &mut data.boards.as_mut().unwrap().views[0];
+        view.sends.push(needs_repository("Rotate keys"));
+    });
+    let first = screen.controller.snapshot().repos[0].path.clone();
+    screen.click("sy-send-choose-FIX-2");
+    let dialog = screen.page.chooser().expect("the dialog");
+    let repo: adw::EntryRow = named(dialog.upcast_ref(), "sy-board-repo")
+        .downcast()
+        .unwrap();
+    let picker: adw::ComboRow = named(dialog.upcast_ref(), "sy-repo-picker")
+        .downcast()
+        .unwrap();
+    assert_eq!(repo.text(), "");
+    assert_eq!(picker.selected(), gtk::INVALID_LIST_POSITION);
+    picker.set_selected(0);
+    assert_eq!(repo.text(), first);
+    dialog.force_close();
+    screen.close();
+}
+
+fn a_board_that_was_never_read_says_that_it_is_read() {
+    let screen = screen(|data| {
+        let view = &mut data.boards.as_mut().unwrap().views[0];
+        view.read_at = None;
+    });
+    assert!(says(&screen.root(), "Reading the board..."));
+    screen.close();
+}
+
+fn a_change_leaves_the_other_columns_and_their_open_menu() {
+    let screen = screen(|_| {});
+    assert!(screen.menu("FIX-3").popover().is_none(), "made on demand");
+    let done = screen.all("sy-board-column")[1].clone();
+    screen.open_menu("FIX-3");
+    screen.push(|data| {
+        let view = &mut data.boards.as_mut().unwrap().views[0];
+        view.columns[0].tickets[0].title = "Renamed".into();
+    });
+    screen.until("the new title", |s| says(&s.root(), "Renamed"));
+    assert_eq!(screen.all("sy-board-column")[1], done);
+    let popover = screen.menu("FIX-3").popover().unwrap();
+    assert!(popover.is_visible(), "the menu stayed open");
+    assert_eq!(screen.all("sy-board-column").len(), 2);
+    screen.close();
+}
+
+fn send_to_agent_does_not_scroll_away_sideways() {
+    let screen = screen(|_| {});
+    let sideways = |name: &str| {
+        let mut widget = screen.all(name)[0].clone();
+        while let Some(parent) = widget.parent() {
+            if let Some(scroller) = parent.downcast_ref::<gtk::ScrolledWindow>() {
+                if scroller.hscrollbar_policy() != gtk::PolicyType::Never {
+                    return true;
+                }
+            }
+            widget = parent;
+        }
+        false
+    };
+    assert!(sideways("sy-board-column"));
+    assert!(!sideways("sy-board-send"));
+    screen.close();
+}
+
+fn five_hundred_tickets_are_drawn_once() {
+    let screen = screen(|data| {
+        let view = &mut data.boards.as_mut().unwrap().views[0];
+        let ticket = view.columns[0].tickets[0].clone();
+        view.columns[0].tickets = (0..500)
+            .map(|n| BoardTicket {
+                key: format!("BIG-{n}"),
+                ..ticket.clone()
+            })
+            .collect();
+    });
+    screen.page.forget_drawn();
+    let state = screen.controller.snapshot();
+    let started = std::time::Instant::now();
+    screen.page.refresh(&state);
+    let drawn = started.elapsed();
+    let started = std::time::Instant::now();
+    screen.page.refresh(&state);
+    let again = started.elapsed();
+    let big = screen.all("sy-board-column")[0].clone();
+    screen.push(|data| {
+        let view = &mut data.boards.as_mut().unwrap().views[0];
+        view.columns[1].tickets[0].title = "Renamed".into();
+    });
+    screen.until("the new title", |s| {
+        says(&s.all("sy-board-column")[1], "Renamed")
+    });
+    assert_eq!(screen.all("sy-board-column")[0], big);
+    eprintln!("500 tickets: drawn in {drawn:?}, unchanged again in {again:?}");
+    screen.close();
+}
+
+fn the_card_keeps_what_in_progress_means_and_shows_errors_as_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_core, controller, ctx, _) = rig_with_agent(dir.path(), |data| {
+        enable_boards(data);
+        data.settings.jira_boards.truncate(1);
+        data.settings.jira_boards[0].in_progress = Some("31".into());
+        data.boards.as_mut().unwrap().statuses_error = Some("<b> & more".into());
+    });
+    pump_until("the settings", || controller.snapshot().settings.is_some());
+    let settings = crate::settings::SettingsView::new(ctx);
+    let window = gtk::Window::new();
+    window.set_child(Some(&settings.root));
+    window.present();
+    settings.show_page(crate::ctx::SettingsPage::Sources);
+    settings.refresh(&controller.snapshot());
+    let root: gtk::Widget = settings.root.clone().upcast();
+    let meaning = || {
+        named(&root, "sy-board-meaning-1")
+            .downcast::<adw::ComboRow>()
+            .unwrap()
+    };
+    pump_until("the error", || {
+        meaning().subtitle().is_some_and(|s| !s.is_empty())
+    });
+    assert!(meaning().subtitle().unwrap().contains("<b> & more"));
+    named(&root, "sy-boards-choose")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    let dialog = settings.board_dialog().expect("the list of boards");
+    pump_until("the boards", || {
+        !all(dialog.upcast_ref(), &|w| w.widget_name() == "sy-board-1").is_empty()
+    });
+    let check: gtk::CheckButton = named(dialog.upcast_ref(), "sy-board-1").downcast().unwrap();
+    check.set_active(false);
+    check.set_active(true);
+    named(dialog.upcast_ref(), "sy-boards-done")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    pump_until_idle();
+    // "Find it by itself" is first; the stored status is the other one.
+    assert_eq!(meaning().selected(), 1);
+    window.destroy();
+    controller.stop();
+}
+
 pub fn the_jira_boards() {
     a_drop_sends_the_ticket_once();
     only_send_to_agent_takes_a_drop();
@@ -344,4 +547,11 @@ pub fn the_jira_boards() {
     a_ticket_with_an_agent_opens_it_and_a_change_is_read_again();
     the_page_is_hidden_without_the_capability();
     the_boards_of_the_jira_card_are_chosen_and_saved();
+    a_title_with_markup_is_shown_as_text_in_both_dialogs();
+    without_a_suggestion_no_repository_is_chosen();
+    a_board_that_was_never_read_says_that_it_is_read();
+    a_change_leaves_the_other_columns_and_their_open_menu();
+    send_to_agent_does_not_scroll_away_sideways();
+    five_hundred_tickets_are_drawn_once();
+    the_card_keeps_what_in_progress_means_and_shows_errors_as_text();
 }

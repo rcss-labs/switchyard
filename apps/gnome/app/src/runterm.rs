@@ -192,6 +192,10 @@ echo THE-LAST-LINE
             crate::watch_tests::refused_while_a_dialog_is_shown();
             return;
         }
+        if std::env::var_os("SY_ONLY_CONNECTORS").is_some() {
+            crate::connectors_tests::the_connector_screens();
+            return;
+        }
         if std::env::var_os("SY_ONLY_SWITCH_OFFERS").is_some() {
             crate::switch_offers_tests::the_limit_line_and_the_waiting_switch();
             return;

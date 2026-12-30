@@ -131,6 +131,7 @@ pub(crate) fn repo_picker(state: &AppState, entry: &adw::EntryRow) -> Option<adw
     }
     let paths: Vec<String> = state.repos.iter().map(|r| r.path.clone()).collect();
     let combo = combo_row("Known repositories", &refs(&paths), 0);
+    combo.set_widget_name("sy-repo-picker");
     let entry = entry.clone();
     combo.connect_selected_notify(move |c| {
         if let Some(path) = selected_string(c) {
@@ -753,7 +754,9 @@ pub fn send_to_agent(
     if let Some(part) = &templates {
         content.append(&part.cards);
     }
-    let target = group("", &format!("{}: {}", item_name(&item), item.title));
+    let what = format!("{}: {}", item_name(&item), item.title);
+    // A group reads its description as markup.
+    let target = group("", &gtk::glib::markup_escape_text(&what));
     let name = entry_row("Agent name", &form0.name);
     let place = combo_row("Work in", &WORK_IN, 0);
     place.set_widget_name("sy-send-place");

@@ -482,7 +482,7 @@ impl Controller {
                 // A project that was opened is listed again.
                 let reload_plan = matches!(event, Event::PlanChanged {});
                 let reload_tunnels = matches!(event, Event::TunnelsChanged {});
-                let reload_boards = matches!(event, Event::BoardsChanged { .. });
+                let reload_boards = self.moves_a_board(&event);
                 let servers_of = match &event {
                     Event::ServersChanged { session_id } => Some(session_id.clone()),
                     _ => None,

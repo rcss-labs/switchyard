@@ -12,6 +12,8 @@ pub struct FakeBoards {
     pub views: Vec<BoardView>,
     pub available: Vec<BoardInfo>,
     pub statuses: Vec<BoardStatus>,
+    /// `boards.statuses` fails with these words.
+    pub statuses_error: Option<String>,
     /// The session of the agent that the next sent ticket has already.
     pub existing_agent: Option<String>,
 }
@@ -92,6 +94,7 @@ pub fn enable_boards(data: &mut FakeData) {
             name: "In Progress".into(),
         }],
         existing_agent: None,
+        statuses_error: None,
     });
 }
 
@@ -121,7 +124,10 @@ pub(super) fn answer(
                 .collect();
             Ok(json!({"boards": boards, "more": false}))
         }
-        method::BOARDS_STATUSES => Ok(json!(fake.statuses)),
+        method::BOARDS_STATUSES => match &fake.statuses_error {
+            Some(words) => Err((error_code::INTERNAL, words.clone())),
+            None => Ok(json!(fake.statuses)),
+        },
         method::BOARDS_REFRESH => match fake.views.iter().find(|v| v.id == board) {
             Some(view) => Ok(json!(view)),
             None => missing(),
