@@ -31,6 +31,7 @@ pub enum Selection {
     Usage,
     Machine,
     Plan,
+    Boards,
     Timeline,
     Logs,
     Search,
@@ -78,6 +79,7 @@ fn row_name(selection: &Selection) -> String {
         Selection::Usage => "usage".into(),
         Selection::Machine => "machine".into(),
         Selection::Plan => "plan".into(),
+        Selection::Boards => "boards".into(),
         Selection::Timeline => "timeline".into(),
         Selection::Logs => "logs".into(),
         Selection::Search => "search".into(),
@@ -346,6 +348,7 @@ impl Sidebar {
             "machine" => UiCommand::OpenMachine,
             "branches" => UiCommand::OpenBranches,
             "plan" => UiCommand::OpenPlan,
+            "boards" => UiCommand::OpenBoards,
             "timeline" => UiCommand::OpenTimeline,
             "logs" => UiCommand::OpenLogs,
             "search" => UiCommand::OpenSearch,
@@ -468,6 +471,7 @@ impl Sidebar {
             ),
             &search,
             &terminals,
+            app_core::boards::supported(state),
             state.loaded_once,
             state.remove_supported,
             (state.projects_supported, &state.project_colors, grouping),
@@ -520,6 +524,10 @@ impl Sidebar {
             "Inbox",
             state.inbox_unseen(),
         ));
+        if app_core::boards::supported(state) {
+            self.list
+                .append(&nav_row("boards", "view-grid-symbolic", "Jira boards", 0));
+        }
         if app_core::search::supported(&state.capabilities) {
             self.list.append(&nav_row(
                 "search",

@@ -120,6 +120,7 @@ Desktop clients have separate build requirements and checks:
 **Connections**
 
 - [Slack](docs/slack.md)
+- [Jira boards](docs/jira-boards.md)
 - [Yumdrake](docs/yumdrake.md)
 - [AWS alarms and unusual costs](docs/aws.md)
 - [Google Calendar](docs/calendar.md)

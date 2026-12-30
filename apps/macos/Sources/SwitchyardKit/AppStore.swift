@@ -39,6 +39,7 @@ public enum Route: Hashable, Sendable {
     case plan
     case timeline, logs
     case inbox
+    case boards
     case search
     case agent(String)
     /// A plain terminal of the owner. It is not an agent.
@@ -58,6 +59,7 @@ public enum Route: Hashable, Sendable {
         case .timeline: return "timeline"
         case .logs: return "logs"
         case .inbox: return "inbox"
+        case .boards: return "boards"
         case .search: return "search"
         case .agent(let id): return "agent:\(id)"
         case .terminal(let id): return "terminal:\(id)"
@@ -73,7 +75,7 @@ public enum Route: Hashable, Sendable {
     public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
         else if saved.hasPrefix("terminal:") { self = .terminal(String(saved.dropFirst(9))) }
-        else { self = [Route.questions, .plan, .timeline, .logs, .search, .usage, .machine, .branches, .extensions, .hosts, .routines, .settings].first { $0.saved == saved } ?? .inbox }
+        else { self = [Route.questions, .plan, .boards, .timeline, .logs, .search, .usage, .machine, .branches, .extensions, .hosts, .routines, .settings].first { $0.saved == saved } ?? .inbox }
     }
 }
 
@@ -272,6 +274,7 @@ public final class AppStore {
     public let engineSwitch = EngineSwitchModel()
     public let aws = AwsModel()
     public let calendar = CalendarModel()
+    public let boards = BoardsModel()
     public let plan = PlanModel()
     public let timeline = TimelineModel(), tunnels = TunnelsModel(), logReader = LogReaderModel()
     public let servers = ServersModel()
@@ -444,6 +447,9 @@ public final class AppStore {
         takeInstruments(caps)
         aws.supported = caps.contains(Capabilities.awsInbox)
         if aws.supported { Task { await aws.load() } }
+        boards.supported = caps.contains(Capabilities.jiraBoards)
+        if boards.supported { Task { await boards.load() } }
+        else if route == .boards { route = .inbox }
         calendar.supported = caps.contains(Capabilities.calendar)
         calendar.holdSupported = caps.contains(Capabilities.hold)
         if calendar.supported { Task { await calendar.load() } }
@@ -624,6 +630,7 @@ public final class AppStore {
         engineSwitch.store = self
         aws.attach(self)
         calendar.attach(self)
+        boards.store = self
         plan.store = self
         timeline.store = self
         tunnels.store = self
@@ -812,13 +819,17 @@ public final class AppStore {
         if !knowsYumdrake && !aws.supported { return "Turn on Jira, GitHub or Slack in Settings and the items assigned to you will show up here." }
         let names = ["Jira", "GitHub", "Slack"] + (knowsYumdrake ? ["Yumdrake"] : []) + (aws.supported ? ["AWS"] : [])
         let what = ["assigned tickets", "review requests", "marked Slack messages"]
-            + (knowsYumdrake ? ["your failed runs"] : []) + (aws.supported ? ["alarms", "unusual costs"] : [])
+            + (knowsYumdrake ? [yumdrakeWords(own: "your failed runs", everyone: "failed runs")] : []) + (aws.supported ? ["alarms", "unusual costs"] : [])
         return "Enable \(Self.joined(names, "or")) in Settings to see \(Self.joined(what, "and")) here."
     }
     public var emptyInboxWords: String {
         let what = ["New tickets", "pull requests", "marked Slack messages"]
-            + (knowsYumdrake ? ["your failed Yumdrake runs"] : []) + (aws.supported ? ["AWS alarms and unusual costs"] : [])
+            + (knowsYumdrake ? [yumdrakeWords(own: "your failed Yumdrake runs", everyone: "failed Yumdrake runs")] : []) + (aws.supported ? ["AWS alarms and unusual costs"] : [])
         return "\(Self.joined(what, "and")) appear here after the next poll (every \(settings.pollIntervalSeconds) seconds)."
+    }
+    /// The Yumdrake words name whose runs are listed: only the owner's, or those of everybody once the setting is on.
+    private func yumdrakeWords(own: String, everyone: String) -> String {
+        settings.yumdrakeEveryone == true ? everyone : own
     }
     /// "a, b and c"
     private static func joined(_ words: [String], _ last: String) -> String {
@@ -1168,6 +1179,7 @@ public final class AppStore {
             starter.want(id)
             pumpTerminalStarts()
         case .sessionRemoved(let id):
+            boards.sessionChanged(session(id), nil)
             if pulls.supported { withdrawPullNotices(id, all: true) }
             if directTerminal { terminalEnded(id) }
             dropFromList([id])
@@ -1199,6 +1211,7 @@ public final class AppStore {
         case .ticketCheckChanged(let check): ticketChecks.take(check)
         case .teachChanged(let project, let open): teach.changed(project, open: open)
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings(); await aws.load() }
+        case .boardsChanged: Task { await boards.load() }
         case .calendarChanged: Task { await calendar.load() }
         case .holdChanged: Task { await calendar.loadHold() }
         case .hostChanged(let h):
@@ -1243,6 +1256,7 @@ public final class AppStore {
 
     func upsert(_ s: Session) {
         noteProgress(s)
+        boards.sessionChanged(session(s.id), s)
         if let i = sessions.firstIndex(where: { $0.id == s.id }) {
             // Every hook event of a working agent moves its last activity. Nothing shown depends on it, and a
             // change of `sessions` redraws the readers of every agent, so it goes to a side table.

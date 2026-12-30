@@ -68,14 +68,27 @@ Jira Software Cloud's Agile API at the same address with the same login. **Check
 | boards to choose from | `GET /rest/agile/1.0/board?startAt=&maxResults=50&name=` |
 | columns and their status ids | `GET /rest/agile/1.0/board/{id}/configuration` |
 | active sprints | `GET /rest/agile/1.0/board/{id}/sprint?state=active` |
-| tickets of a sprint | `GET /rest/agile/1.0/board/{id}/sprint/{sprintId}/issue` |
-| tickets of a board without sprints | `GET /rest/agile/1.0/board/{id}/issue` |
+| tickets of a sprint | `GET /rest/software/1.0/board/{id}/sprint/{sprintId}/issue?nextPageToken=&maxResults=` |
+| tickets of a board without sprints | `GET /rest/software/1.0/board/{id}/issue?nextPageToken=&maxResults=` |
+| names of the statuses | `GET /rest/api/3/status` |
 
 - Scrum: the active sprints. Kanban, and a board that refuses the question for sprints: the board's tickets.
 - Only the fields a card shows. Finished tickets only of the last 14 days (call). At most 500 tickets a board, and the page says when there are more (call).
 - A ticket goes into the column that has its status id. A ticket whose status is in no column is not shown.
 - Read when the page is opened, on "Refresh", after a send, and every `poll_interval_seconds` while a board is chosen. Kept in memory. A failed read keeps the old picture and says so, in the words of `failure_words`.
 - A scoped API token may lack the right to read boards. A 401 or 403 of these calls marks the board, **never** the Jira connector: the Inbox may still work.
+
+### What Atlassian's documentation says (read 2026-12-30, not tried on a real site)
+
+Sources: [boards](https://developer.atlassian.com/cloud/jira/software/rest/api-group-board/), [sprints](https://developer.atlassian.com/cloud/jira/software/rest/api-group-sprint/), [OpenAPI](https://developer.atlassian.com/cloud/jira/software/swagger.v3.json), [platform OpenAPI](https://developer.atlassian.com/cloud/jira/platform/swagger-v3.v3.json), [CHANGE-3193](https://developer.atlassian.com/changelog/#CHANGE-3193), [API tokens](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/).
+
+- **The two issue calls under `/rest/agile` are being removed** and stop working on 30 January 2027 (410 once removed from a site). Their replacements are under `/rest/software/1.0`, so those are used. They page with `nextPageToken` (not sent with the last page) and `isLast`, have no `startAt` or `total`, and may answer fewer than `maxResults`.
+- Boards and sprints page with `startAt`, `maxResults`, `isLast` (boards also `total`). Both stay. A board's project is `location.projectKey`; `type` is `scrum`, `kanban` or `simple`.
+- The configuration gives a column's statuses by id only. Names and categories come from `/rest/api/3/status`; `/rest/api/3/statuses` needs administrator rights and is not used.
+- A board without sprints refuses the sprint question with 400, "The board does not support sprints" ([community reports only](https://community.atlassian.com/forums/Jira-questions/how-use-rest-api-2-agile-1-0-board-for-scoped-api-token-tell-me/qaq-p/3135089); the reference says only "invalid request"). Any 400 of that call is taken so.
+- Finished tickets: `jql=statusCategory != Done OR statusCategoryChangedDate >= -14d` on the issue calls.
+- Moves: `transitions?expand=transitions.fields`; a field is asked for when `required` is true and `hasDefaultValue` is not.
+- Scopes of a scoped token: `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` (configuration), `read:project:jira`, `read:sprint:jira-software`, `read:issue-details:jira`, `read:jql:jira`, `read:jira-work`, and `write:jira-work` to move. A scoped token is for `https://api.atlassian.com/ex/jira/{cloudId}`, not the site's address; with that as base URL the links to tickets would not open (as in the Inbox today).
 
 ## Contract (additive, capability `jira_boards`)
 

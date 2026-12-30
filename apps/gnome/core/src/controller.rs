@@ -60,10 +60,12 @@ const MAX_HISTORY_DAYS: u32 = 366;
 /// such setting, and decoding fills the default in.
 fn apply_settings(state: &mut AppState, answer: Value) -> Result<(), String> {
     let known = answer.get("remote_control").is_some();
+    let runs_known = answer.get("yumdrake_everyone").is_some();
     let (settings, unnamed) = agent_kinds::settings(answer).map_err(|e| e.to_string())?;
     state.kind_defaults.settings = unnamed;
     state.settings = Some(settings);
     state.remote_control_known = known;
+    state.yumdrake_everyone_known = runs_known;
     Ok(())
 }
 
@@ -120,6 +122,9 @@ struct Inner {
     collisions_asked: AtomicU64,
     /// The plan screen is on show.
     plan_shown: std::sync::atomic::AtomicBool,
+    boards_shown: std::sync::atomic::AtomicBool,
+    /// Board and key of the tickets whose send, retry or removal is on its way.
+    boards_busy: Mutex<HashSet<(u64, String)>>,
     /// The window is minimised.
     plan_paused: std::sync::atomic::AtomicBool,
     plan_mark: Mutex<plan::Mark>,
@@ -165,6 +170,7 @@ fn close(attempt: Arc<Attempt>) {
     std::thread::spawn(move || attempt.client.stop());
 }
 
+mod boards;
 mod calendar;
 mod copies;
 mod engine_switch;
@@ -214,6 +220,8 @@ impl Controller {
                 lists_asked: AtomicU64::new(0),
                 collisions_asked: AtomicU64::new(0),
                 plan_shown: Default::default(),
+                boards_shown: Default::default(),
+                boards_busy: Default::default(),
                 plan_paused: Default::default(),
                 plan_mark: Default::default(),
                 plan_in_settings: Default::default(),
@@ -405,6 +413,9 @@ impl Controller {
                 self.probe_answer_support();
                 self.probe_connect_support();
                 self.load_projects();
+                // The answer to a send went with the old connection.
+                self.inner.boards_busy.lock().unwrap().clear();
+                self.boards_changed();
             }
             ClientEvent::Disconnected { error } => {
                 self.update(|s| {
@@ -471,6 +482,7 @@ impl Controller {
                 // A project that was opened is listed again.
                 let reload_plan = matches!(event, Event::PlanChanged {});
                 let reload_tunnels = matches!(event, Event::TunnelsChanged {});
+                let reload_boards = self.moves_a_board(&event);
                 let servers_of = match &event {
                     Event::ServersChanged { session_id } => Some(session_id.clone()),
                     _ => None,
@@ -530,6 +542,9 @@ impl Controller {
                 }
                 if reload_tunnels {
                     self.load_tunnels();
+                }
+                if reload_boards {
+                    self.boards_changed();
                 }
                 if servers_of.is_some() && self.snapshot().servers.shown == servers_of {
                     self.load_servers();

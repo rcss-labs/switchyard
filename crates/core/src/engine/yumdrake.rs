@@ -1,4 +1,4 @@
-//! The owner's failed Yumdrake runs in the Inbox: which are listed, what settles one, what an
+//! Failed Yumdrake runs in the Inbox, the owner's and, when wanted, everybody's: which are listed, what settles one, what an
 //! agent is told of one, and which repository a job's agent works in.
 
 use super::connectors::yumdrake_url;
@@ -71,6 +71,8 @@ impl Engine {
     /// settings are read once, for a whole list.
     pub(super) fn listed(&self) -> impl Fn(&SourceItem) -> bool + '_ {
         let settings = self.settings();
+        // What only a board put in the store is not the Inbox's, also with an agent.
+        let of_a_board = self.store.board_items().unwrap_or_default();
         // Without the source, or for another login, nothing could settle a run.
         let login = yumdrake_url(&settings)
             .zip(self.yumdrake_user())
@@ -78,6 +80,7 @@ impl Engine {
         let on = settings.enabled_sources.contains(&SourceKind::Aws);
         let aws = on.then(|| self.aws_listable(&settings));
         move |item| match item.source {
+            _ if of_a_board.contains(&item.id) => false,
             _ if item.session_id.is_some() => true,
             // Of Slack, only what the owner marked.
             SourceKind::Slack => item.status == "reacted",
@@ -100,23 +103,32 @@ impl Engine {
         self.now() - at > KEPT
     }
 
-    /// Stores the owner's failed runs, and settles those a later run leaves nothing to do about.
+    /// Stores the owner's failed runs, those of others that ended since the owner asked for
+    /// them, and settles those a later run leaves nothing to do about.
     /// A settled one is never stored as failed again, though every poll still returns it.
     pub(super) async fn look_at_yumdrake(
         &self,
         source: &YumdrakeSource,
     ) -> Result<(), IntakeError> {
         let _one_at_a_time = self.yumdrake_looking.lock().await;
-        let failed = source.runs(&FAILED_STATES).await?;
         let owner = source.user_id();
+        if owner <= 0 {
+            return Ok(());
+        }
+        let failed = source.runs(&FAILED_STATES).await?;
+        // Read after the runs: what the owner chose meanwhile counts.
+        let since = self.settings().yumdrake_everyone_since;
+        let mut taken: Vec<Run> = Vec::new();
         // The runs that may still be open, each with whether it is stored.
         let mut open: Vec<(SourceItem, Run, bool)> = Vec::new();
         for run in &failed {
-            if owner <= 0 || run.requested_by != owner {
-                continue;
-            }
             let item = source.item(run);
             let stored = self.store.get_source_item(&item.id);
+            let wanted = run.requested_by == owner || since.is_some_and(|at| run.ended() >= at);
+            if !wanted && matches!(stored, Ok(None)) {
+                continue;
+            }
+            taken.push(run.clone());
             match stored {
                 Ok(Some(old)) if old.status == SETTLED => {}
                 // Dismissed: nothing is left to find out.
@@ -133,8 +145,9 @@ impl Engine {
         for (mut item, run, stored) in open {
             // Without the successes of its job and environment a run stays as it is.
             let covered = !unread.contains(&pair_of(&run)) && {
-                let mut later = failed.iter().chain(&succeeded);
-                later.any(|later| settles(later, &run, owner))
+                // A failure that is not taken replaces none: both would be lost.
+                let mut later = taken.iter().chain(&succeeded);
+                later.any(|later| settles(later, &run, run.requested_by))
             };
             match (covered, stored) {
                 (false, _) => self.keep_run(&item, &run),
@@ -181,7 +194,7 @@ impl Engine {
                 Err(error) if server_is_away(&error) => break,
                 Err(_) => continue,
             };
-            if run.number != number || run.requested_by != source.user_id() {
+            if run.number != number {
                 continue;
             }
             if matches!(run.state.as_str(), "succeeded" | "cancelled") || self.aged(run.created_at)
@@ -225,8 +238,7 @@ impl Engine {
             Err(gap) => {
                 let run = tokio::time::timeout(RUN_WAIT, source.run(number)).await;
                 let run = run.ok().and_then(Result::ok);
-                let run =
-                    run.filter(|run| run.number == number && run.requested_by == source.user_id());
+                let run = run.filter(|run| run.number == number);
                 brief::render_yumdrake(item, run.as_ref(), Err(&gap))
             }
         }

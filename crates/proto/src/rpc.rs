@@ -155,6 +155,11 @@ pub enum Event {
     TemplatesChanged {},
     /// A routine, its proposal or a run of it changed; clients re-list with `routines.list`.
     RoutinesChanged {},
+    /// A chosen Jira board was read or a ticket sent from it moved on; clients that show it call
+    /// `boards.list` again.
+    BoardsChanged {
+        id: u64,
+    },
     /// The updater moved on: found a release, made progress, or failed.
     UpdateChanged(UpdateStatus),
     /// The pull request of an agent was found, changed or forgotten.
@@ -447,6 +452,13 @@ pub mod method {
     pub const TEMPLATES_SORT: &str = "templates.sort";
     /// A template made of a session's settings and first message; it is not saved.
     pub const TEMPLATES_FROM_SESSION: &str = "templates.from_session";
+    pub const BOARDS_AVAILABLE: &str = "boards.available";
+    pub const BOARDS_LIST: &str = "boards.list";
+    pub const BOARDS_REFRESH: &str = "boards.refresh";
+    pub const BOARDS_STATUSES: &str = "boards.statuses";
+    pub const BOARDS_SEND: &str = "boards.send";
+    pub const BOARDS_RETRY: &str = "boards.retry";
+    pub const BOARDS_REMOVE: &str = "boards.remove";
     pub const INBOX_MARK_SEEN: &str = "inbox.mark_seen";
     pub const INBOX_DISMISS: &str = "inbox.dismiss";
     pub const INBOX_DISMISS_MANY: &str = "inbox.dismiss_many";

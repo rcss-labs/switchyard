@@ -43,6 +43,7 @@ AppController::AppController(QObject *parent)
                 [this](const QString &id) { return m_agents.find(id); }),
       m_connectorCards([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                        [this] { return m_client.socketPath(); }),
+      m_boards([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_hold([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_calendar([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                  [this] { return m_client.socketPath(); }, &m_hold),
@@ -167,6 +168,32 @@ AppController::AppController(QObject *parent)
     connect(&m_connectorCards, &ConnectorsController::loadFailed, this, [this](const QString &message) { setLoadError(QStringLiteral("connectors"), message); });
     connect(&m_connectorCards, &ConnectorsController::failed, this, &AppController::errorMessage);
     connect(&m_connectorCards, &ConnectorsController::copyRequested, this, [](const QString &text) { QGuiApplication::clipboard()->setText(text); });
+    // Jira boards: the page is offered while Core has them and one is chosen, and is read only while it is on screen.
+    connect(this, &AppController::settingsChanged, this, [this] {
+        m_boards.setChosen(m_settings.received.value("jira_boards").toArray());
+        if (m_section == QLatin1String("boards") && m_boards.supported() && !m_boards.listed()) setSection(QStringLiteral("inbox"));
+    });
+    const auto boardsShown = [this] { m_boards.setShown(m_windowShown && pageShown() && m_section == QLatin1String("boards")); };
+    connect(this, &AppController::windowShownChanged, this, boardsShown);
+    connect(this, &AppController::selectedAgentChanged, this, boardsShown);
+    connect(&m_shells, &PlainTerminals::selectedChanged, this, boardsShown);
+    connect(this, &AppController::viewChanged, this, boardsShown);
+    connect(&m_boards, &BoardsController::agentRequested, this, [this](const QString &id) { openAgent(id, QStringLiteral("terminal")); });
+    // An agent of a Jira ticket came, changed its state or went: the cards say which tickets have one.
+    const auto ticketAgents = [this] {
+        QStringList now;
+        for (const Session &s : m_agents.all())
+            if (s.sourceItemId.startsWith(QLatin1String("jira:"))) now << s.id + ' ' + QString::number(int(s.state));
+        now.sort();
+        if (const QString joined = now.join(','); joined != m_ticketAgents) {
+            m_ticketAgents = joined;
+            m_boards.boardsChanged();
+        }
+    };
+    connect(&m_agents, &QAbstractItemModel::dataChanged, this, ticketAgents);
+    connect(&m_agents, &QAbstractItemModel::rowsInserted, this, ticketAgents);
+    connect(&m_agents, &QAbstractItemModel::rowsRemoved, this, ticketAgents);
+    connect(&m_agents, &QAbstractItemModel::modelReset, this, ticketAgents);
     // Calendar and held notifications
     connect(this, &AppController::settingsChanged, this, [this] { m_calendar.setSettings(m_settings.received.value("calendar").toObject()); });
     connect(&m_calendar, &Calendar::openRequested, this, [this](const QString &url) { m_opener->openUrl(QUrl(url)); });
@@ -241,6 +268,8 @@ AppController::AppController(QObject *parent)
         m_timeline.setSupported(m_client.hasCapability(QStringLiteral("timeline")));
         m_tunnels.setSupported(m_client.hasCapability(QStringLiteral("tunnels")));
         m_logReader.setSupported(m_client.hasCapability(QStringLiteral("logs")));
+        m_boards.setSupported(m_client.hasCapability(QStringLiteral("jira_boards")));
+        if (!m_boards.supported() && m_section == QLatin1String("boards")) setSection(QStringLiteral("inbox"));
         if ((m_section == QLatin1String("timeline") && !m_timeline.supported()) || (m_section == QLatin1String("logs") && !m_logReader.supported()))
             setSection(QStringLiteral("inbox"));
         if (!m_plan.supported() && m_section == QLatin1String("plan")) setSection(QStringLiteral("inbox")); // an older Core has no such screen
@@ -738,6 +767,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     create->id = typed;
     create->shortcut = QStringLiteral("Ctrl+N");
     action("questions", "Questions");
+    if (m_boards.listed()) action("boards", "Jira boards");
     if (m_plan.supported()) action("plan", "Plan");
     if (m_timeline.supported()) action("timeline", "Timeline");
     if (m_logReader.supported()) action("logs", "Open a log\u2026");
@@ -848,6 +878,9 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::LogFilterChanged:
         m_logReader.filterChanged(event.data.value("id").toString(), event.data.value("filter").toObject());
+        break;
+    case Event::Type::BoardsChanged:
+        m_boards.boardsChanged();
         break;
     case Event::Type::PlanChanged:
         m_plan.planChanged();

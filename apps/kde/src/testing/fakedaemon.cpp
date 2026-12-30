@@ -318,6 +318,7 @@ void FakeDaemon::install()
     installRoutines();
     installKinds();
     installCalendar();
+    installBoards();
     installSwitch();
     s.setHandler("system.ping", [this](const QJsonObject &) {
         QJsonObject out{{"version", "0.1.0-fake"}};

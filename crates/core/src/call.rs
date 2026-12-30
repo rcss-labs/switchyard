@@ -498,6 +498,7 @@ calls! {
         AwsProfiles = "aws.profiles",
         RoutinesList = "routines.list",
         RoutinesConnections = "routines.connections",
+        BoardsList = "boards.list",
         TemplatesList = "templates.list",
         SettingsGet = "settings.get",
         CredentialsList = "credentials.list",
@@ -620,6 +621,12 @@ calls! {
         RoutinesPropose(switchyard_proto::ProposeRoutine) = "routines.propose",
         RoutinesApprove(switchyard_proto::ProposalAnswer) = "routines.approve",
         RoutinesReject(switchyard_proto::ProposalAnswer) = "routines.reject",
+        BoardsAvailable(switchyard_proto::AvailableBoards) = "boards.available",
+        BoardsRefresh(switchyard_proto::BoardId) = "boards.refresh",
+        BoardsStatuses(switchyard_proto::BoardId) = "boards.statuses",
+        BoardsSend(switchyard_proto::SendTicket) = "boards.send",
+        BoardsRetry(switchyard_proto::BoardKey) = "boards.retry",
+        BoardsRemove(switchyard_proto::BoardKey) = "boards.remove",
         TemplatesSave(SaveTemplate) = "templates.save",
         TemplatesDelete(IdParams) = "templates.delete",
         TemplatesSort(IdsParams) = "templates.sort",
@@ -919,6 +926,21 @@ impl Call {
                 }
             }
             Call::TemplatesSort(p) if p.ids.len() > 1000 => bad("too many ids"),
+            Call::BoardsAvailable(p) if p.query.as_ref().is_some_and(|q| q.len() > 256) => {
+                bad("the query is at most 256 characters")
+            }
+            Call::BoardsSend(p)
+                if !id_ok(&p.key)
+                    || p.repo_path
+                        .as_ref()
+                        .is_some_and(|r| r.is_empty() || r.len() > 4096)
+                    || p.base_branch.as_ref().is_some_and(|b| !id_ok(b)) =>
+            {
+                bad("key, repo_path or base_branch is empty or too long")
+            }
+            Call::BoardsRetry(p) | Call::BoardsRemove(p) if !id_ok(&p.key) => {
+                bad("key must be 1 to 256 characters")
+            }
             Call::SessionsContinue(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
             Call::SessionsPin(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
             Call::SessionsWorker(p) if !id_ok(&p.id) || !id_ok(&p.worker) => {
@@ -1436,6 +1458,13 @@ mod tests {
             TEMPLATES_DELETE,
             TEMPLATES_SORT,
             TEMPLATES_FROM_SESSION,
+            BOARDS_AVAILABLE,
+            BOARDS_LIST,
+            BOARDS_REFRESH,
+            BOARDS_STATUSES,
+            BOARDS_SEND,
+            BOARDS_RETRY,
+            BOARDS_REMOVE,
             INBOX_REFRESH,
             INBOX_DIGEST,
             INBOX_MARK_SEEN,

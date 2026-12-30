@@ -173,6 +173,8 @@ pub struct FakeData {
     pub docker: FakeDocker,
     /// `settings.get` answers like a Core that predates `remote_control`: without the field.
     pub settings_without_remote_control: bool,
+    /// `settings.get` answers like a Core that predates `yumdrake_everyone`: without the field.
+    pub settings_without_yumdrake_everyone: bool,
     /// False makes `tool_files.*` answer method-not-found.
     pub tool_files_supported: bool,
     pub tool_files: Vec<super::FakeToolFile>,
@@ -235,6 +237,8 @@ pub struct FakeData {
     pub method_delays: HashMap<String, Duration>,
     /// Circles, collisions and limits; None is an older Core.
     pub watch: Option<super::FakeWatch>,
+    /// `boards.*`. `None`: a Core without `jira_boards`.
+    pub boards: Option<super::FakeBoards>,
     /// The plan screen. `None`: a Core without it.
     pub plan: Option<switchyard_proto::Plan>,
     /// Timeline, tunnels and logs. `None`: a Core without them.
@@ -300,6 +304,7 @@ impl Default for FakeData {
             machine: Insight::Empty,
             docker: FakeDocker::Absent,
             settings_without_remote_control: false,
+            settings_without_yumdrake_everyone: false,
             tool_files_supported: true,
             workers_supported: true,
             answers_supported: true,
@@ -338,6 +343,7 @@ impl Default for FakeData {
             copies: None,
             search: None,
             watch: None,
+            boards: None,
             plan: None,
             tools: None,
             method_delays: HashMap::new(),
@@ -1146,6 +1152,7 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
     let mut events = Vec::new();
     let mut outcome = super::fake_plan::answer(data, method_name, params)
         .or_else(|| super::fake_tools::answer(data, method_name, params, &mut events))
+        .or_else(|| super::fake_boards::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_servers::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_switch::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_calendar::answer(data, method_name, params, &mut events))
@@ -1239,6 +1246,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             can.extend(data.later.capabilities());
             can.extend(data.insight.capabilities());
+            if data.boards.is_some() {
+                can.push(switchyard_proto::CAPABILITY_JIRA_BOARDS);
+            }
             if data.plan.is_some() {
                 can.push(switchyard_proto::CAPABILITY_PLAN);
             }
@@ -1762,6 +1772,11 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             if data.settings_without_remote_control {
                 if let Some(map) = answer.as_object_mut() {
                     map.remove("remote_control");
+                }
+            }
+            if data.settings_without_yumdrake_everyone {
+                if let Some(map) = answer.as_object_mut() {
+                    map.remove("yumdrake_everyone");
                 }
             }
             if let Some(word) = &data.kinds.default_agent {

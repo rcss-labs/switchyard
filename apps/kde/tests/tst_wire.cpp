@@ -84,6 +84,8 @@ private slots:
         const auto inbox = Event::fromJson(obj(R"({"type":"inbox_changed","data":{"unseen":3}})"));
         QCOMPARE(inbox->type, Event::Type::InboxChanged);
         QCOMPARE(inbox->unseen, 3u);
+        const auto boards = Event::fromJson(obj(R"({"type":"boards_changed","data":{"id":7}})"));
+        QVERIFY(boards && boards->type == Event::Type::BoardsChanged);
         const auto removed = Event::fromJson(obj(R"({"type":"session_removed","data":{"id":"s9"}})"));
         QCOMPARE(removed->id, QString("s9"));
         const auto notice = Event::fromJson(obj(R"({"type":"notice","data":{"kind":"agent_failed","title":"T","body":"B","session_id":null}})"));
@@ -361,6 +363,20 @@ private slots:
         QVERIFY(!older.teachOpenAgents);
         QVERIFY(!older.toJson().contains("teach_open_agents"));
         QVERIFY(!older.toJson().contains("yumdrake_url"));
+    }
+
+    void whoseYumdrakeFailuresIsSentOnlyToACoreThatHasTheChoice()
+    {
+        auto stored = Settings::fromJson(obj(R"({"yumdrake_everyone":true,"yumdrake_everyone_since":"2026-12-30T08:00:00Z"})"));
+        QCOMPARE(stored.yumdrakeEveryone, std::optional<bool>(true));
+        stored.yumdrakeEveryone = false;
+        QCOMPARE(stored.toJson().value("yumdrake_everyone"), QJsonValue(false));
+        // The moment is Core's own: passed through as it came.
+        QCOMPARE(stored.toJson().value("yumdrake_everyone_since").toString(), QString("2026-12-30T08:00:00Z"));
+        const auto older = Settings::fromJson(obj(R"({})"));
+        QVERIFY(!older.yumdrakeEveryone);
+        QVERIFY(!older.toJson().contains("yumdrake_everyone"));
+        QVERIFY(!older.toJson().contains("yumdrake_everyone_since"));
     }
 
     void aYumdrakeItemAndTheNoticeOfAnOpenedAgentAreRead()

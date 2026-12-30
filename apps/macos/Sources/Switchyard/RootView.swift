@@ -153,6 +153,7 @@ struct DetailView: View {
             case .timeline: AgentTimelineView()
             case .logs: LogReaderView()
             case .inbox: InboxView()
+            case .boards: BoardsView()
             case .agent(let id):
                 if let session = store.session(id) { AgentView(session: session) }
                 else { EmptyState(title: "Agent not found", symbol: "questionmark.folder", message: "It may have been discarded.") }
@@ -283,6 +284,7 @@ struct SidebarView: View {
                     .badge(store.routines.proposalCount)
                     .tag(Route.routines)
             }
+            if store.boards.shown { Label("Jira boards", systemImage: "rectangle.split.3x1").tag(Route.boards) }
             if store.search.supported {
                 Label("Search old work", systemImage: "clock.arrow.circlepath").tag(Route.search)
             }

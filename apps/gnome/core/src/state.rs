@@ -139,6 +139,11 @@ pub struct AppState {
     pub capabilities: Vec<String>,
     /// The six instruments on agents: what is shown of them.
     pub insight: crate::insight::Insight,
+    /// The chosen Jira boards, read while their page is shown. `None` before the first answer.
+    pub boards: Option<Vec<switchyard_proto::BoardView>>,
+    /// Why the boards could not be listed; the older ones stay.
+    pub boards_error: Option<String>,
+    pub(crate) boards_asked: u64,
     /// What the plan screen shows; read only while it is on screen.
     pub plan: Option<std::sync::Arc<crate::plan::Read>>,
     /// Why the plan could not be read; its screen says it.
@@ -180,6 +185,9 @@ pub struct AppState {
     /// and serde fills in its default, so only the raw answer can tell. Without it no screen offers the
     /// switch.
     pub remote_control_known: bool,
+    /// Core's answer to `settings.get` had the field `yumdrake_everyone`. An older Core has no such
+    /// setting, and serde fills in its default. Without it no screen offers the choice of whose failed runs.
+    pub yumdrake_everyone_known: bool,
     pub repos: Vec<RepoConfig>,
     pub credentials: Vec<Credential>,
     pub connectors: Connectors,
@@ -285,6 +293,9 @@ impl Default for AppState {
             connections: 0,
             disk: Default::default(),
             capabilities: vec![],
+            boards: None,
+            boards_error: None,
+            boards_asked: 0,
             plan: None,
             plan_error: None,
             tunnels: None,
@@ -329,6 +340,7 @@ impl Default for AppState {
             history_days: 30,
             history_with_before: Remote::NotAsked,
             remote_control_known: false,
+            yumdrake_everyone_known: false,
             machine: Remote::NotAsked,
             machine_period: MachinePeriod::Hour,
             tool_files: Remote::NotAsked,
@@ -728,6 +740,7 @@ impl AppState {
             Event::ProjectsChanged {} | Event::CollisionsChanged {} => None,
             // The controller reads the plan again while it is on screen.
             Event::PlanChanged {} => None,
+            Event::BoardsChanged { .. } => None,
             // The controller reads what is shown again.
             Event::BranchesChanged {} | Event::RunningChanged {} | Event::ToolboxChanged { .. } => {
                 None
