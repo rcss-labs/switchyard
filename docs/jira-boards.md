@@ -8,6 +8,12 @@ With Jira connected, your boards have a page in Switchyard, and dropping a ticke
 
 Each column of the page is a column of your board. A Scrum board shows its active sprints, another board all its tickets; finished tickets only of the last 14 days, at most 500 a board (the page says when there are more). A ticket whose status is in no column of the board is not shown. The boards are read when you open the page, on **Refresh**, after a send and as often as the Inbox is polled.
 
+## Whose tickets are shown
+
+**Assignee**, at the top of the page, shows the tickets of one person: **Everyone** (the default), **Assigned to me**, **Unassigned**, or anyone who has a ticket on the board. Each board remembers its choice on this computer. While a choice hides tickets, the page says how many of them are shown. The column **Send to Agent** always shows everything that is on its way.
+
+The filter works on the tickets that were read, so on a board with more than 500 it does not find the rest. **Assigned to me** is not offered when the token may not read your own account (`read:jira-user`).
+
 ## What the token needs
 
 Boards use the site, e-mail and API token of the Jira source.
@@ -22,6 +28,7 @@ A token made without scopes can do what you can do. A **scoped** token needs the
 | `read:sprint:jira-software` | the active sprints |
 | `read:issue-details:jira`, `read:jql:jira`, `read:jira-work` | the tickets |
 | `write:jira-work` | moving a ticket |
+| `read:jira-user` | the filter **Assigned to me** |
 
 A scoped token is for `https://api.atlassian.com/ex/jira/<cloud id>`, not for your site's address. With that address as the site, the links that open a ticket in Jira do not work (the same as in the Inbox).
 

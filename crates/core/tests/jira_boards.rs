@@ -58,6 +58,10 @@ struct Jira {
     unreadable: AtomicBool,
     /// The calls about boards wait while this is set.
     hold_boards: AtomicBool,
+    /// The token may not read whose login it is.
+    no_myself: AtomicBool,
+    /// How often that was asked.
+    myself_asked: AtomicUsize,
     /// Two moves into progress, neither called "In Progress".
     two_ways: AtomicBool,
 }
@@ -79,7 +83,10 @@ impl Jira {
             "status": status(&status_id),
             "issuetype": {"name": "Bug"},
             "priority": {"name": "High"},
-            "assignee": {"displayName": "Bo Example"},
+            "assignee": match key {
+                "FIX-9" => Value::Null,
+                _ => json!({"accountId": "b7", "displayName": "Bo Example"}),
+            },
             "updated": "2026-05-01T10:00:00.000+0000",
             "description": {"type": "doc", "version": 1, "content": [
                 {"type": "paragraph", "content": [{"type": "text", "text": description}]}]},
@@ -122,6 +129,10 @@ impl HttpClient for Jira {
             return ok(json!({"isLast": true, "issues": issues}));
         }
         if path.ends_with("/myself") {
+            self.myself_asked.fetch_add(1, Ordering::SeqCst);
+            if self.no_myself.load(Ordering::SeqCst) {
+                return Ok(HttpResponse::json(403, &json!({})));
+            }
             return ok(json!({"accountId": "1", "displayName": "Ann Example"}));
         }
         if path.ends_with("/approximate-count") {
@@ -378,6 +389,35 @@ async fn the_chosen_boards_are_read_and_a_failed_read_keeps_the_old_picture() {
     assert_eq!(jira["state"], "connected", "{jira}");
     let (code, _) = b.rig.err("boards.refresh", json!({"id": 8})).await;
     assert_eq!(code, error_code::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_says_whose_each_ticket_is_and_who_is_asking() {
+    let mut b = boards().await;
+    b.jira.put("FIX-9", TO_DO, "");
+    b.jira.no_myself.store(true, Ordering::SeqCst);
+    let mut settings = b.rig.ok("settings.get", Value::Null).await;
+    settings["jira_boards"] = json!([{"id": 8, "name": "Never read"}]);
+    let save = json!({"settings": settings});
+    b.rig.ok("settings.save", save).await;
+    let view = b.rig.ok("boards.refresh", json!({"id": 8})).await;
+    // A token that may not say whose it is costs the board nothing.
+    assert!(view.get("me").is_none(), "{view}");
+    assert!(view.get("problem").is_none(), "{view}");
+    let tickets = view["columns"][0]["tickets"].as_array().unwrap();
+    let of = |key: &str| tickets.iter().find(|t| t["key"] == key).unwrap();
+    assert_eq!(of("FIX-1")["assignee_id"], "b7", "{view}");
+    assert!(of("FIX-9").get("assignee").is_none());
+    assert!(of("FIX-9").get("assignee_id").is_none());
+
+    b.jira.no_myself.store(false, Ordering::SeqCst);
+    let view = b.rig.ok("boards.refresh", json!({"id": 8})).await;
+    assert_eq!(view["me"], "1", "{view}");
+    // It is asked no more once it is known.
+    let asked = b.jira.myself_asked.load(Ordering::SeqCst);
+    let view = b.rig.ok("boards.refresh", json!({"id": 8})).await;
+    assert_eq!(view["me"], "1");
+    assert_eq!(b.jira.myself_asked.load(Ordering::SeqCst), asked);
 }
 
 #[tokio::test(flavor = "multi_thread")]

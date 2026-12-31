@@ -316,7 +316,8 @@ impl JiraSource {
         }
     }
 
-    async fn own_account(&self) -> Result<String, IntakeError> {
+    /// The account id of the login.
+    pub async fn own_account(&self) -> Result<String, IntakeError> {
         let url = format!("{}/rest/api/3/myself", self.base_url);
         let me = first_read(self.get(&url)).await?;
         me["accountId"]

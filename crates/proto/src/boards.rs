@@ -64,6 +64,9 @@ pub struct BoardTicket {
     pub priority: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
+    /// The account of the assignee: two people can have one name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee_id: Option<String>,
     /// The agent of this ticket, from a board or from the Inbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -125,6 +128,9 @@ pub struct BoardView {
     /// The names of the active sprints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sprint: Option<String>,
+    /// The account of the login, as in `assignee_id`; absent when Jira did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub me: Option<String>,
     pub columns: Vec<BoardColumn>,
     pub sends: Vec<BoardSend>,
     /// Absent before the first read that worked.

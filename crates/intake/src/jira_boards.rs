@@ -54,6 +54,7 @@ pub struct Ticket {
     pub type_label: String,
     pub priority: Option<String>,
     pub assignee: Option<String>,
+    pub assignee_id: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -188,6 +189,7 @@ impl JiraSource {
             type_label: type_label(fields),
             priority: name(&fields["priority"], "name"),
             assignee: name(&fields["assignee"], "displayName"),
+            assignee_id: name(&fields["assignee"], "accountId"),
             updated_at: fields["updated"]
                 .as_str()
                 .and_then(parse_jira_time)
@@ -672,6 +674,7 @@ mod tests {
             type_label: String::new(),
             priority: None,
             assignee: None,
+            assignee_id: None,
             updated_at: chrono::Utc::now(),
         };
         let tickets = [

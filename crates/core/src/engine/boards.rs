@@ -50,6 +50,8 @@ pub(super) struct Boards {
 struct Read {
     /// The Jira and login it was read with; another one has other boards under the same number.
     login: String,
+    /// The account of that login, once Jira said it.
+    me: Option<String>,
     kind: String,
     columns: Vec<Column>,
     tickets: Option<BoardTickets>,
@@ -178,6 +180,7 @@ impl Engine {
 
     async fn read_locked(&self, id: u64) {
         let login = login_of(&self.settings());
+        let known = self.kept_read(id).and_then(|read| read.me);
         let read = async {
             let (jira, token) = self.boards_jira().await?;
             let configuration = jira
@@ -188,7 +191,12 @@ impl Engine {
                 .tickets(id as i64)
                 .await
                 .map_err(|e| words(&e, &token))?;
-            Ok::<_, String>((configuration, tickets))
+            // Only a filter needs it, so a token that may not ask costs the board nothing.
+            let me = match known {
+                Some(me) => Some(me),
+                None => jira.own_account().await.ok(),
+            };
+            Ok::<_, String>((configuration, tickets, me))
         }
         .await;
         {
@@ -202,7 +210,8 @@ impl Engine {
             }
             kept.tried_at = Some(self.now());
             match read {
-                Ok((configuration, tickets)) => {
+                Ok((configuration, tickets, me)) => {
+                    kept.me = me;
                     kept.kind = configuration.kind;
                     kept.columns = configuration.columns;
                     kept.tickets = Some(tickets);
@@ -246,6 +255,7 @@ impl Engine {
                         type_label: ticket.type_label,
                         priority: ticket.priority,
                         assignee: ticket.assignee,
+                        assignee_id: ticket.assignee_id,
                     })
                     .collect(),
             })
@@ -269,6 +279,7 @@ impl Engine {
             name: choice.name.clone(),
             kind: read.kind,
             sprint: tickets.and_then(|t| t.sprint.clone()),
+            me: read.me.clone(),
             columns,
             sends,
             read_at: read.read_at,
