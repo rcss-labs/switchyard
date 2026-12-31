@@ -7,8 +7,12 @@ use super::super::askers::Asker;
 use super::super::runs::is_live;
 use super::super::*;
 use super::book::{Row, Stored};
+use crate::peer::{self, Peer};
+use switchyard_proto::process::at_or_below;
 use switchyard_proto::SAVED_OWNER;
 use switchyard_store::{SavedServer, StoredServer};
+
+const NOT_ITS_RUN: &str = "Only the agent that was given this saved connection can use it.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Owner {
@@ -63,18 +67,41 @@ impl Caller {
     }
 }
 
+/// Is the caller Core, or a process that Core started?
+fn started_by_core() -> bool {
+    match peer::current() {
+        Peer::Inside => true,
+        Peer::Process(pid) => at_or_below(pid, std::process::id()),
+        Peer::Unknown => false,
+    }
+}
+
 impl Engine {
     /// Who speaks with this session id. The book speaks as `saved`, over the socket that agents
-    /// use too: only while a try of a saved connection runs, and never for an agent's process. At
-    /// any other time it is a session that nobody knows.
+    /// use too: only while a try of a saved connection runs, only for what Core itself started, and
+    /// never for an agent's process. To anyone else it is a session that nobody knows.
     pub(super) fn servers_caller(&self, session_id: &str) -> Result<Caller, RpcError> {
         if session_id != SAVED_OWNER {
             return Ok(Caller::Agent(Box::new(self.session(session_id)?)));
         }
         let of_an_agent = || matches!(self.asker(), Asker::Below(_) | Asker::Unreadable);
-        match self.tried_in_book().is_empty() || of_an_agent() {
+        match self.tried_in_book().is_empty() || !started_by_core() || of_an_agent() {
             true => Err(not_found("session")),
             false => Ok(Caller::Try),
+        }
+    }
+
+    /// What is said and asked about a saved connection counts for every agent that has it, so only
+    /// the run of an agent speaks for one that this agent was lent.
+    pub(super) fn may_speak_for(&self, caller: &Caller, row: &Row) -> Result<(), RpcError> {
+        match caller {
+            Caller::Agent(session)
+                if row.owner == Owner::Saved && !self.is_of_its_run(&session.id) =>
+            {
+                tracing::warn!(session = %session.id, peer = ?peer::current(), "refused: caller is not the run that was lent the connection");
+                Err(rpc(error_code::CALLER_REFUSED, NOT_ITS_RUN))
+            }
+            _ => Ok(()),
         }
     }
 

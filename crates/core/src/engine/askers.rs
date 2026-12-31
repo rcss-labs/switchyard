@@ -44,6 +44,27 @@ pub(super) fn is_run_of(peer: Peer, session_id: &str, yards: &[(String, u32)]) -
     }
 }
 
+/// Does the caller belong to the live run of `session_id`? `chain` is the caller and its parents,
+/// and `marker` the session whose agent a process was started for. The nearest run decides. A
+/// caller that has left every run is known by the marker of the outermost process that has one: a
+/// `yard connect --session` gives its helpers the marker of the session it names.
+pub(super) fn belongs_to(
+    session_id: &str,
+    chain: &[u32],
+    yards: &[(String, u32)],
+    marker: impl Fn(u32) -> Option<String>,
+) -> bool {
+    let is_run = |pid: &&u32| yards.iter().any(|(_, yard)| yard == *pid);
+    let mut its_yards = yards.iter().filter(|(session, _)| session == session_id);
+    match chain.iter().find(is_run) {
+        Some(nearest) => its_yards.any(|(_, yard)| yard == nearest),
+        None => {
+            let outermost = chain.iter().rev().find_map(|pid| marker(*pid));
+            its_yards.next().is_some() && outermost.as_deref() == Some(session_id)
+        }
+    }
+}
+
 fn refused(message: &str) -> RpcError {
     rpc(error_code::CALLER_REFUSED, message)
 }
@@ -88,6 +109,19 @@ impl Engine {
     /// Is the caller the run of this session? A session with no run yet is answered for by anyone.
     pub(super) fn is_its_run(&self, session_id: &str) -> bool {
         is_run_of(peer::current(), session_id, &self.run_yards())
+    }
+
+    /// Is the caller the live run of this session, or started by its agent? Never when the session
+    /// has no run, or when the system does not name the caller.
+    pub(super) fn is_of_its_run(&self, session_id: &str) -> bool {
+        let Peer::Process(pid) = peer::current() else {
+            return false;
+        };
+        ancestry(pid).is_some_and(|chain| {
+            belongs_to(session_id, &chain, &self.run_yards(), |pid| {
+                marker_of(pid, &self.cfg.socket_path)
+            })
+        })
     }
 
     /// Refuses a caller that is not the run of this session, nor below it.
@@ -169,6 +203,35 @@ mod tests {
         let yards = yards(&[("b", 20)]);
         assert!(!is_run_of(Peer::Unknown, "b", &yards));
         assert!(is_run_of(Peer::Inside, "b", &yards));
+    }
+
+    #[test]
+    fn the_nearest_run_says_whose_a_caller_is() {
+        let yards = yards(&[("a", 10), ("b", 20)]);
+        let nothing = |_: u32| None;
+        let below_b = [30, 20, 10, 1];
+        assert!(belongs_to("b", &below_b, &yards, nothing));
+        assert!(!belongs_to("a", &below_b, &yards, nothing));
+        assert!(belongs_to("a", &[10, 1], &yards, nothing));
+        assert!(!belongs_to("a", &[30, 1], &yards, nothing));
+        // A marker does not count against the run that the caller is in.
+        let of_a = |_: u32| Some("a".to_string());
+        assert!(!belongs_to("a", &below_b, &yards, of_a));
+    }
+
+    #[test]
+    fn a_caller_that_left_its_run_is_known_by_its_outermost_marker() {
+        let yards = yards(&[("a", 10), ("b", 20)]);
+        let marks = |pid: u32| match pid {
+            30 | 50 => Some("a".to_string()),
+            40 => Some("b".to_string()),
+            60 => Some("over".to_string()),
+            _ => None,
+        };
+        assert!(belongs_to("a", &[31, 30, 1], &yards, marks));
+        // The helper of a `yard connect --session a` that the agent of `b` started.
+        assert!(!belongs_to("a", &[50, 40, 1], &yards, marks));
+        assert!(!belongs_to("over", &[60, 1], &yards, marks));
     }
 
     #[test]

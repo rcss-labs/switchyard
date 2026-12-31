@@ -128,6 +128,7 @@ impl Engine {
     /// `{lines}`.
     pub(crate) async fn servers_host_key(&self, p: ServersHostKeyParams) -> ApiResult {
         let caller = self.servers_caller(&p.session_id)?;
+        self.may_speak_for(&caller, &self.server_row(&p.session_id, &p.id)?)?;
         let half_a_key = p.key_type.is_some() || p.key.is_some();
         let offered = match (p.key_type, p.key) {
             (Some(key_type), Some(key)) => {

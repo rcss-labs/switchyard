@@ -326,7 +326,7 @@ The agent is not shown the password, and it is in no chat, log, command line or 
 - from a host it cannot add a server or accept a key, but it can ask the way the login helper does and get the password of its servers;
 - it can read your key store with your system's own tools, also the passwords of [saved connections](#saved-connections) that it was not given;
 - Switchyard refuses to show, try or change saved connections for an agent, but a program that hides that an agent started it can ask as the app does;
-- another agent on this computer can ask for the password of a connection that was lent to a running agent, as it can for that agent's own servers;
+- another agent on this computer can ask for the password of a running agent's own servers. For a [saved connection](#saved-connections) Switchyard answers only the agent that was given it, but a program that leaves its agent and pretends to be of that one is not told apart;
 - it can run plain `ssh` to any machine that your own keys open, listed or not;
 - the rule that only you open a desktop is a rule for the agent, not a barrier.
 

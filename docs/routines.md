@@ -90,7 +90,7 @@ The list of connections gives an agent access. It does not limit what the agent 
 - it can read your key store with your system's own tools, also the passwords of connections that it was not given;
 - a program that hides that an agent started it can ask Switchyard as the app does, and so save or approve a routine, or change the saved connections;
 - any agent on this computer can write into a routine's own folder or repository, and the next run reads what is there;
-- another agent on this computer can ask for the password of a connection that was lent to a running agent, as it can for that agent's own servers;
+- Switchyard gives the password of a connection only to the agent that has it, but a program that leaves its own agent and pretends to be of that one is not told apart;
 - with a connection, the agent can do there everything that the user on the server or database can do.
 
 "Cannot reach what was not chosen" is true for `yard`, not for the computer. Give a routine a login that can do only what its work needs.
