@@ -27,10 +27,12 @@ fn screen(edit: impl FnOnce(&mut FakeData)) -> Screen {
         edit(data);
     });
     let page = BoardsPage::new(ctx.clone());
-    let window = gtk::Window::new();
+    // As in the app: only libadwaita's window holds a dialog inside itself and reports its end.
+    let window = adw::Window::new();
     window.set_default_size(1100, 700);
-    window.set_child(Some(&page.root));
+    window.set_content(Some(&page.root));
     window.present();
+    let window: gtk::Window = window.upcast();
     page.set_shown(true);
     let screen = Screen {
         core,
@@ -151,6 +153,9 @@ fn only_send_to_agent_takes_a_drop() {
         let takes = all(column, &|w| drop_target(w).is_some());
         assert!(takes.is_empty() && drop_target(column).is_none());
     }
+    // A Core that cannot move tickets: the menu offers no move either.
+    screen.open_menu("FIX-1");
+    assert!(!screen.there("sy-ticket-move-FIX-1-1"));
     assert!(screen.sent("boards.send").is_empty());
     screen.close();
 }
@@ -538,7 +543,253 @@ fn the_card_keeps_what_in_progress_means_and_shows_errors_as_text() {
     controller.stop();
 }
 
+/// The assignee drop-down: what it lists and which entry is chosen.
+fn whose(screen: &Screen) -> (gtk::DropDown, Vec<String>, String) {
+    let choice: gtk::DropDown = named(&screen.root(), "sy-board-assignee")
+        .downcast()
+        .unwrap();
+    let model = choice.model().and_downcast::<gtk::StringList>().unwrap();
+    let listed: Vec<String> = (0..model.n_items())
+        .filter_map(|at| model.string(at))
+        .map(Into::into)
+        .collect();
+    let chosen = listed[choice.selected() as usize].clone();
+    (choice, listed, chosen)
+}
+
+fn choose(screen: &Screen, name: &str) {
+    let (choice, listed, _) = whose(screen);
+    let at = listed.iter().position(|l| l == name).expect(name);
+    choice.set_selected(at as u32);
+    screen.settle();
+}
+
+fn choosing_whose_tickets_are_shown() {
+    let screen = screen(|_| {});
+    let (choice, listed, chosen) = whose(&screen);
+    assert_eq!(
+        listed,
+        [
+            "Everyone",
+            "Assigned to me",
+            "Unassigned",
+            "Bo Example",
+            "Sam Sample"
+        ]
+    );
+    assert_eq!(chosen, "Everyone");
+    assert!(!says(&screen.root(), "Showing"));
+    assert!(choice.is_focusable() || choice.first_child().is_some_and(|c| c.is_focusable()));
+
+    choose(&screen, "Bo Example");
+    assert!(screen.there("sy-ticket-FIX-1"));
+    assert!(!screen.there("sy-ticket-FIX-2") && !screen.there("sy-ticket-FIX-3"));
+    assert!(says(&screen.root(), "Showing 1 of 3 tickets"));
+    let kept = app_core::viewstate::ViewState::load(&screen._dir.path().join("view.json"));
+    assert!(matches!(
+        kept.board_assignee(1),
+        app_core::boards::AssigneeFilter::Person { .. }
+    ));
+
+    // A send stays in its column, and a drop still sends.
+    let column = named(&screen.root(), "sy-board-send");
+    assert!(screen.drop_on(&column, "sy-ticket:1:FIX-1"));
+    screen.until("the ticket on its way", |s| s.there("sy-send-FIX-1"));
+    choose(&screen, "Unassigned");
+    assert!(screen.there("sy-send-FIX-1"), "sends are not filtered");
+    assert!(screen.there("sy-ticket-FIX-3"));
+    assert!(says(&screen.root(), "Showing 1 of 2 tickets"));
+
+    // While the list is open, a change of the board leaves it as it is.
+    let popover = all(choice.upcast_ref(), &|w| w.is::<gtk::Popover>())[0]
+        .clone()
+        .downcast::<gtk::Popover>()
+        .unwrap();
+    popover.popup();
+    screen.settle();
+    let model = choice.model().unwrap();
+    screen.push(|data| {
+        let view = &mut data.boards.as_mut().unwrap().views[0];
+        let ticket = &mut view.columns[1].tickets[0];
+        ticket.title = "Renamed".into();
+        ticket.assignee = Some("<b>_Ann</b> & co".into());
+        ticket.assignee_id = Some("acc-ann".into());
+    });
+    screen.until("the change", |s| !says(&s.root(), "Showing 1 of 2 tickets"));
+    assert_eq!(choice.model().unwrap(), model);
+    assert!(popover.is_visible());
+    popover.popdown();
+    screen.settle();
+    let (_, listed, chosen) = whose(&screen);
+    assert_eq!(chosen, "Unassigned");
+    assert!(
+        listed.contains(&"<b>_Ann</b> & co".to_string()),
+        "{listed:?}"
+    );
+
+    // Each board has its own choice.
+    let board: gtk::DropDown = named(&screen.root(), "sy-board-choice").downcast().unwrap();
+    board.set_selected(1);
+    screen.until("the other board", |s| s.there("sy-ticket-WEB-1"));
+    assert_eq!(whose(&screen).2, "Everyone");
+    board.set_selected(0);
+    screen.settle();
+    assert_eq!(whose(&screen).2, "Unassigned");
+
+    // Someone without a ticket any more stays chosen.
+    choose(&screen, "Sam Sample");
+    screen.push(|data| {
+        let view = &mut data.boards.as_mut().unwrap().views[0];
+        view.columns[0].tickets.retain(|t| t.key != "FIX-2");
+    });
+    screen.until("the person gone", |s| {
+        says(&s.root(), "Showing 0 of 1 tickets")
+    });
+    assert_eq!(whose(&screen).2, "Sam Sample");
+    choose(&screen, "Everyone");
+    assert!(!says(&screen.root(), "Showing"));
+    assert!(!whose(&screen).1.contains(&"Sam Sample".to_string()));
+    screen.close();
+}
+
+/// A Core that can move tickets between the two columns of the first board.
+fn moving(edit: impl FnOnce(&mut FakeData)) -> Screen {
+    screen(|data| {
+        data.boards.as_mut().unwrap().moves = true;
+        edit(data);
+    })
+}
+
+impl Screen {
+    fn column(&self, at: usize) -> gtk::Widget {
+        self.all("sy-board-column")[at].clone()
+    }
+
+    fn stands_in(&self, key: &str, column: usize) -> bool {
+        let name = format!("sy-ticket-{key}");
+        !all(&self.column(column), &|w| w.widget_name() == name.as_str()).is_empty()
+    }
+
+    fn can_be_dragged(&self, key: &str) -> bool {
+        let row = named(&self.root(), &format!("sy-ticket-{key}"));
+        let controllers = row.observe_controllers();
+        (0..controllers.n_items())
+            .filter_map(|at| controllers.item(at))
+            .any(|c| c.is::<gtk::DragSource>())
+    }
+}
+
+fn a_ticket_dropped_on_another_column_is_moved_there() {
+    let screen = moving(|data| {
+        data.method_delays
+            .insert("boards.move".into(), std::time::Duration::from_millis(1500));
+    });
+    assert!(!screen.drop_on(&screen.column(0), "sy-ticket:1:FIX-1"));
+    assert!(!screen.drop_on(&screen.column(1), "sy-ticket:2:FIX-1"));
+    screen.settle();
+    assert!(screen.sent("boards.move").is_empty());
+
+    let done = screen.column(1);
+    let target = drop_target(&done).unwrap();
+    target.emit_by_name::<gtk::gdk::DragAction>("enter", &[&0f64, &0f64]);
+    assert!(done.has_css_class("sy-board-drop"));
+    target.emit_by_name::<()>("leave", &[]);
+    assert!(!done.has_css_class("sy-board-drop"));
+
+    assert!(screen.drop_on(&done, "sy-ticket:1:FIX-1"));
+    screen.settle();
+    assert!(screen.stands_in("FIX-1", 1), "it shows where it goes");
+    assert!(screen.there("sy-ticket-moving-FIX-1"));
+    assert!(!screen.can_be_dragged("FIX-1") && screen.can_be_dragged("FIX-2"));
+    screen.open_menu("FIX-1");
+    assert!(!screen.there("sy-ticket-move-FIX-1-0"));
+    screen.until("the move", |s| !s.there("sy-ticket-moving-FIX-1"));
+    assert!(screen.stands_in("FIX-1", 1));
+    assert_eq!(
+        screen.sent("boards.move"),
+        [serde_json::json!({"board_id": 1, "key": "FIX-1", "to": ["Done"]})]
+    );
+
+    // "Send to Agent" still takes a drop.
+    assert!(screen.drop_on(&named(&screen.root(), "sy-board-send"), "sy-ticket:1:FIX-2"));
+    screen.until("the ticket on its way", |s| s.there("sy-send-FIX-2"));
+    screen.close();
+}
+
+fn the_menu_moves_a_ticket_and_a_refusal_puts_it_back() {
+    let screen = moving(|data| {
+        data.boards.as_mut().unwrap().move_refusal = Some("Not <b>from</b> here.".into());
+    });
+    screen.open_menu("FIX-2");
+    assert!(
+        !screen.there("sy-ticket-move-FIX-2-0"),
+        "not its own column"
+    );
+    screen.click("sy-ticket-move-FIX-2-1");
+    screen.until("the refusal", |s| {
+        s.ctx
+            .said
+            .borrow()
+            .iter()
+            .any(|w| w == "Not <b>from</b> here.")
+    });
+    assert!(screen.stands_in("FIX-2", 0));
+    assert!(screen.can_be_dragged("FIX-2"));
+    assert_eq!(screen.sent("boards.move").len(), 1);
+    screen.close();
+}
+
+fn a_status_is_asked_for_and_chosen_or_cancelled() {
+    let screen = moving(|data| {
+        let fake = data.boards.as_mut().unwrap();
+        fake.views[0].columns[1].status_ids = vec!["Done".into(), "Closed".into()];
+        fake.move_choose = ["Done", "Closed"]
+            .map(|id| BoardStatus {
+                id: id.into(),
+                name: format!("_{id} <b>"),
+            })
+            .into();
+    });
+    let ask = |screen: &Screen| {
+        assert!(screen.drop_on(&screen.column(1), "sy-ticket:1:FIX-1"));
+        screen.until("the question", |s| s.page.question().is_some());
+        screen.page.question().unwrap()
+    };
+    let press = |dialog: &adw::Dialog, name: &str| {
+        named(dialog.upcast_ref(), name)
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+    };
+    let dialog = ask(&screen);
+    assert!(says(dialog.upcast_ref(), "Move FIX-1 to:"));
+    assert!(screen.stands_in("FIX-1", 1));
+    press(&dialog, "sy-move-cancel");
+    screen.until("the ticket back", |s| s.stands_in("FIX-1", 0));
+    assert_eq!(screen.sent("boards.move").len(), 1);
+
+    let dialog = ask(&screen);
+    let closed: gtk::Button = named(dialog.upcast_ref(), "sy-move-to-Closed")
+        .downcast()
+        .unwrap();
+    assert!(says(closed.upcast_ref(), "_Closed <b>"), "plain text");
+    closed.emit_clicked();
+    screen.until("the move", |s| {
+        s.sent("boards.move").len() == 3 && !s.there("sy-ticket-moving-FIX-1")
+    });
+    assert_eq!(
+        screen.sent("boards.move")[2]["to"],
+        serde_json::json!(["Closed"])
+    );
+    assert!(screen.stands_in("FIX-1", 1));
+    screen.close();
+}
+
 pub fn the_jira_boards() {
+    a_ticket_dropped_on_another_column_is_moved_there();
+    the_menu_moves_a_ticket_and_a_refusal_puts_it_back();
+    a_status_is_asked_for_and_chosen_or_cancelled();
+    choosing_whose_tickets_are_shown();
     a_drop_sends_the_ticket_once();
     only_send_to_agent_takes_a_drop();
     a_failed_step_shows_its_reason_and_retry();

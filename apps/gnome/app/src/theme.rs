@@ -241,6 +241,7 @@ progressbar.sy-limit-high > trough > progress {{ background: @error_bg_color; }}
 .sy-mono {{ font-family: monospace; }}
 .sy-conn-ok {{ color: {ok}; }}
 .sy-conn-problem {{ color: {problem}; }}
+.sy-board-drop {{ background: alpha(@accent_bg_color, 0.15); border-radius: 12px; }}
 .sy-conn-quiet {{ color: {quiet_ink}; }}
 .sy-servers-column > :not(:first-child) {{ margin-top: 10px; }}
 /* Its own class: "warning" would colour the words too, too faintly to read. */

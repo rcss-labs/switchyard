@@ -125,6 +125,8 @@ struct Inner {
     boards_shown: std::sync::atomic::AtomicBool,
     /// Board and key of the tickets whose send, retry or removal is on its way.
     boards_busy: Mutex<HashSet<(u64, String)>>,
+    /// How long `boards.move` may take: Core ends it within 25 seconds.
+    move_timeout: Mutex<Duration>,
     /// The window is minimised.
     plan_paused: std::sync::atomic::AtomicBool,
     plan_mark: Mutex<plan::Mark>,
@@ -223,6 +225,7 @@ impl Controller {
                 plan_shown: Default::default(),
                 boards_shown: Default::default(),
                 boards_busy: Default::default(),
+                move_timeout: Mutex::new(Duration::from_secs(30)),
                 plan_paused: Default::default(),
                 plan_mark: Default::default(),
                 plan_in_settings: Default::default(),

@@ -20,6 +20,9 @@ use switchyard_proto::*;
 const DRAG: &str = "sy-ticket:";
 const COLUMN_WIDTH: i32 = 260;
 
+/// A column in a ticket's menu: its place on the board, its name and its statuses.
+type MoveTarget = (usize, String, Vec<String>);
+
 pub struct BoardsPage {
     pub root: gtk::Box,
     ctx: Rc<Ctx>,
@@ -27,6 +30,12 @@ pub struct BoardsPage {
     /// The boards the drop-down lists, by number and name.
     listed: RefCell<Vec<(u64, String)>>,
     board: Cell<u64>,
+    /// The control "Assignee" with its name beside it.
+    whose: gtk::Box,
+    assignee: gtk::DropDown,
+    /// The board and the entries the drop-down was filled with.
+    people: RefCell<(u64, Vec<AssigneeOption>)>,
+    showing: gtk::Label,
     sprint: gtk::Label,
     read: gtk::Label,
     refresh: gtk::Button,
@@ -43,6 +52,7 @@ pub struct BoardsPage {
     opened: Cell<bool>,
     filling: Cell<bool>,
     chooser: RefCell<glib::WeakRef<adw::Dialog>>,
+    asking: RefCell<glib::WeakRef<adw::Dialog>>,
     me: std::rc::Weak<BoardsPage>,
 }
 
@@ -74,6 +84,39 @@ fn card() -> gtk::Box {
     card
 }
 
+/// Whose tickets are shown. Names come from outside: plain text, never markup, cut when long.
+fn assignee_choice() -> gtk::DropDown {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let name = label("");
+        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        name.set_max_width_chars(24);
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            item.set_child(Some(&name));
+        }
+    });
+    factory.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let name = item.child().and_downcast::<gtk::Label>();
+        let text = item.item().and_downcast::<gtk::StringObject>();
+        if let (Some(name), Some(text)) = (name, text) {
+            name.set_text(&text.string());
+        }
+    });
+    let choice = gtk::DropDown::from_strings(&[]);
+    choice.set_factory(Some(&factory));
+    choice.set_widget_name("sy-board-assignee");
+    choice
+}
+
+/// The list of a drop-down, which GTK keeps as one of its children.
+fn popover_of(choice: &gtk::DropDown) -> Option<gtk::Popover> {
+    std::iter::successors(choice.first_child(), |child| child.next_sibling())
+        .find_map(|child| child.downcast().ok())
+}
+
 /// A column with its heading; the list in it is where the keyboard moves.
 fn column(name: &str, title: &str) -> (gtk::Box, gtk::ListBox) {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -102,6 +145,12 @@ impl BoardsPage {
         let choice = gtk::DropDown::from_strings(&[]);
         choice.set_widget_name("sy-board-choice");
         choice.update_property(&[gtk::accessible::Property::Label("Board")]);
+        let whose = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let assignee = assignee_choice();
+        whose.append(&dim_label("Assignee"));
+        whose.append(&assignee);
+        let showing = line("sy-board-showing");
+        showing.add_css_class("dim-label");
         let sprint = dim_label("");
         sprint.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let read = dim_label("");
@@ -109,6 +158,8 @@ impl BoardsPage {
         refresh.set_widget_name("sy-board-refresh");
         for widget in [
             choice.upcast_ref::<gtk::Widget>(),
+            whose.upcast_ref(),
+            showing.upcast_ref(),
             sprint.upcast_ref(),
             read.upcast_ref(),
             refresh.upcast_ref(),
@@ -140,6 +191,10 @@ impl BoardsPage {
             choice,
             listed: RefCell::default(),
             board: Cell::new(0),
+            whose,
+            assignee,
+            people: RefCell::default(),
+            showing,
             sprint,
             read,
             refresh,
@@ -153,6 +208,7 @@ impl BoardsPage {
             opened: Cell::new(false),
             filling: Cell::new(false),
             chooser: RefCell::default(),
+            asking: RefCell::default(),
             me: me.clone(),
         });
         let weak = page.me.clone();
@@ -171,6 +227,33 @@ impl BoardsPage {
                 page.read_from_jira();
             }
         });
+        let weak = page.me.clone();
+        page.assignee.connect_selected_notify(move |choice| {
+            let Some(page) = weak.upgrade().filter(|p| !p.filling.get()) else {
+                return;
+            };
+            let chosen = {
+                let people = page.people.borrow();
+                let option = people.1.get(choice.selected() as usize);
+                option.map(|option| (people.0, option.filter.clone()))
+            };
+            if let Some((board, chosen)) = chosen {
+                page.ctx.view.borrow_mut().set_board_assignee(board, chosen);
+                page.ctx.save_view();
+                // The list may change with the choice, and GTK crashes when the model is
+                // replaced while it still reports the selection.
+                page.redraw_later();
+            }
+        });
+        // What changed while the list was open is listed once it is closed.
+        if let Some(popover) = popover_of(&page.assignee) {
+            let weak = page.me.clone();
+            popover.connect_visible_notify(move |popover| {
+                if let Some(page) = weak.upgrade().filter(|_| !popover.is_visible()) {
+                    page.redraw_later();
+                }
+            });
+        }
         let weak = page.me.clone();
         page.refresh.connect_clicked(move |_| {
             if let Some(page) = weak.upgrade() {
@@ -198,6 +281,12 @@ impl BoardsPage {
         }
     }
 
+    /// The question which status a moved ticket is to get.
+    #[cfg(test)]
+    pub(crate) fn question(&self) -> Option<adw::Dialog> {
+        self.asking.borrow().upgrade().filter(|d| d.is_mapped())
+    }
+
     #[cfg(test)]
     pub(crate) fn chooser(&self) -> Option<adw::Dialog> {
         self.chooser.borrow().upgrade()
@@ -218,6 +307,15 @@ impl BoardsPage {
 
     fn redraw(&self) {
         self.refresh(&self.ctx.controller.snapshot());
+    }
+
+    fn redraw_later(&self) {
+        let weak = self.me.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(page) = weak.upgrade() {
+                page.redraw();
+            }
+        });
     }
 
     fn read_from_jira(&self) {
@@ -255,7 +353,9 @@ impl BoardsPage {
             self.filling.set(false);
             *self.listed.borrow_mut() = listed;
         }
-        let view = boards.iter().find(|b| b.id == self.board.get());
+        let held = boards.iter().find(|b| b.id == self.board.get());
+        let placed = held.map(|v| placed(v, &state.board_moves));
+        let view = placed.as_deref();
         self.choice.set_visible(view.is_some());
         self.refresh.set_visible(view.is_some());
         let problem = state
@@ -286,15 +386,47 @@ impl BoardsPage {
             _ => read_words(v.read_at, now),
         });
         self.read.set_text(&read.unwrap_or_default());
-        self.draw(state, view);
+        let chosen = view.map_or_else(AssigneeFilter::default, |v| {
+            self.ctx.view.borrow().board_assignee(v.id)
+        });
+        self.offer_assignees(view, &chosen);
+        self.draw(state, view, &chosen);
         if view.is_some() && self.opened.replace(false) {
             self.read_from_jira();
         }
     }
 
+    fn offer_assignees(&self, view: Option<&BoardView>, chosen: &AssigneeFilter) {
+        self.whose.set_visible(view.is_some());
+        let words = view.and_then(|v| shown_words(v, chosen));
+        say(&self.showing, &words.unwrap_or_default());
+        let Some(view) = view else {
+            return;
+        };
+        if popover_of(&self.assignee).is_some_and(|p| p.is_visible()) {
+            return;
+        }
+        let options = assignee_options(view, chosen);
+        let at = selected_option(view, &options, chosen);
+        let Some(current) = options.get(at) else {
+            return;
+        };
+        let spoken = assignee_spoken(&current.label);
+        self.filling.set(true);
+        if self.people.borrow().1 != options {
+            let names: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+            self.assignee.set_model(Some(&string_list(&names)));
+        }
+        self.assignee.set_selected(at as u32);
+        self.filling.set(false);
+        self.assignee
+            .update_property(&[gtk::accessible::Property::Label(&spoken)]);
+        *self.people.borrow_mut() = (view.id, options);
+    }
+
     /// Rebuilds the columns whose content has changed and no other, so that an open menu stays;
     /// the keyboard stays where it was.
-    fn draw(&self, state: &AppState, view: Option<&BoardView>) {
+    fn draw(&self, state: &AppState, view: Option<&BoardView>, chosen: &AssigneeFilter) {
         let Some(view) = view else {
             if self.drawn.take().0 != 0 {
                 clear_box(&self.send_holder);
@@ -305,15 +437,23 @@ impl BoardsPage {
         let sends: Vec<_> = waiting(view).collect();
         let mut wanted = vec![crate::ctx::signature(&sends)];
         let base = state.settings.as_ref().map(|s| &s.jira_base_url);
+        // A menu names the other columns, so it is made again when they change.
+        let targets = state.has(CAPABILITY_BOARD_MOVES).then(|| {
+            view.columns
+                .iter()
+                .map(|c| (&c.name, &c.status_ids))
+                .collect::<Vec<_>>()
+        });
         for jira in &view.columns {
-            let shown: Vec<_> = tickets(view, jira)
+            let shown: Vec<_> = filtered_tickets(view, jira, chosen)
                 .into_iter()
                 .map(|t| {
                     let agent = t.session_id.as_ref().and_then(|id| state.agents.get(id));
-                    (t, agent.map(|a| state_label(a.state)))
+                    let moving = state.board_moves.contains_key(&(view.id, t.key.clone()));
+                    (t, agent.map(|a| state_label(a.state)), moving)
                 })
                 .collect();
-            wanted.push(crate::ctx::signature(&(&jira.name, shown, base)));
+            wanted.push(crate::ctx::signature(&(&jira.name, shown, base, &targets)));
         }
         let same_board = {
             let drawn = self.drawn.borrow();
@@ -342,7 +482,7 @@ impl BoardsPage {
                 _ => {
                     let new = match at.checked_sub(1) {
                         None => self.send_column(view),
-                        Some(at) => self.jira_column(view, &view.columns[at], state),
+                        Some(at) => self.jira_column(view, &view.columns[at], chosen, state),
                     };
                     let holder = match at {
                         0 => &self.send_holder,
@@ -368,15 +508,24 @@ impl BoardsPage {
         }
     }
 
-    fn jira_column(&self, view: &BoardView, jira: &BoardColumn, state: &AppState) -> gtk::Box {
+    fn jira_column(
+        &self,
+        view: &BoardView,
+        jira: &BoardColumn,
+        chosen: &AssigneeFilter,
+        state: &AppState,
+    ) -> gtk::Box {
         let (widget, list) = column("sy-board-column", &jira.name);
-        let shown = tickets(view, jira);
+        let shown = filtered_tickets(view, jira, chosen);
         let urls: Vec<Option<String>> = shown
             .iter()
             .map(|t| link(t, state.settings.as_ref()).map(str::to_string))
             .collect();
         for (ticket, url) in shown.iter().zip(&urls) {
-            list.append(&self.ticket_row(view.id, ticket, url.clone(), state));
+            list.append(&self.ticket_row(view, ticket, url.clone(), state));
+        }
+        if state.has(CAPABILITY_BOARD_MOVES) && !jira.status_ids.is_empty() {
+            self.take_drops(&widget, view.id, jira.status_ids.clone());
         }
         list.set_visible(!shown.is_empty());
         let weak = self.me.clone();
@@ -389,6 +538,133 @@ impl BoardsPage {
             }
         });
         widget
+    }
+
+    /// A column of Jira that a dragged ticket can be dropped on.
+    fn take_drops(&self, column: &gtk::Box, board: u64, to: Vec<String>) {
+        // The whole height takes the drop, also of an empty column.
+        column.set_vexpand(true);
+        let target = gtk::DropTarget::new(glib::Type::STRING, gdk::DragAction::COPY);
+        target.connect_enter(|target, _, _| {
+            if let Some(column) = target.widget() {
+                column.add_css_class("sy-board-drop");
+            }
+            gdk::DragAction::COPY
+        });
+        target.connect_leave(|target| {
+            if let Some(column) = target.widget() {
+                column.remove_css_class("sy-board-drop");
+            }
+        });
+        let weak = self.me.clone();
+        target.connect_drop(move |_, value, _, _| {
+            let dragged = value.get::<String>().ok();
+            let key = dragged
+                .as_deref()
+                .and_then(|d| d.strip_prefix(DRAG))
+                .and_then(|d| d.strip_prefix(&format!("{board}:")));
+            let (Some(page), Some(key)) = (weak.upgrade(), key) else {
+                return false;
+            };
+            let state = page.ctx.controller.snapshot();
+            let held = state.boards.iter().flatten().find(|b| b.id == board);
+            let elsewhere = held.is_some_and(|view| {
+                let view = placed(view, &state.board_moves);
+                move_targets(&view, key).iter().any(|c| c.status_ids == to)
+            });
+            let moving = state.board_moves.contains_key(&(board, key.to_string()));
+            if !elsewhere || moving {
+                return false;
+            }
+            page.move_ticket(board, key, to.clone());
+            true
+        });
+        column.add_controller(target);
+    }
+
+    fn move_ticket(&self, board: u64, key: &str, to: Vec<String>) {
+        let ticket = MoveTicket {
+            board_id: board,
+            key: key.into(),
+            to,
+        };
+        let (controller, ctx) = (self.ctx.controller.clone(), self.ctx.clone());
+        let (weak, key) = (self.me.clone(), key.to_string());
+        on_main(
+            move |done| controller.move_ticket(ticket, done),
+            move |result: RpcResult<TicketMoved>| {
+                let page = weak.upgrade();
+                match result {
+                    Ok(answer) if !answer.moved && !answer.choose.is_empty() => {
+                        if let Some(page) = &page {
+                            page.ask_status(board, key, &answer.choose);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => ctx.toast(&move_problem(&error)),
+                }
+                if let Some(page) = page {
+                    page.redraw_later();
+                }
+            },
+        );
+        // Not at once: this is called while the drop is still being handled.
+        self.redraw_later();
+    }
+
+    /// Several statuses would do: the owner picks one, or the ticket goes back.
+    fn ask_status(&self, board: u64, key: String, choose: &[BoardStatus]) {
+        let dialog = adw::Dialog::new();
+        dialog.set_title("Move ticket");
+        dialog.set_content_width(360);
+        let content = card();
+        content.set_spacing(8);
+        content.append(&plain(&format!("Move {key} to:")));
+        let chosen = Rc::new(Cell::new(false));
+        let button = |name: &str, text: &str| {
+            // Names from Jira: a label of its own reads no markup and no mnemonic.
+            let words = gtk::Label::new(Some(text));
+            words.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            let button = gtk::Button::new();
+            button.set_child(Some(&words));
+            button.set_widget_name(name);
+            button.update_property(&[gtk::accessible::Property::Label(text)]);
+            content.append(&button);
+            button
+        };
+        for status in choose {
+            let pick = button(&format!("sy-move-to-{}", status.id), &status.name);
+            let (weak, closing) = (self.me.clone(), dialog.downgrade());
+            let (chosen, key, id) = (chosen.clone(), key.clone(), status.id.clone());
+            pick.connect_clicked(move |_| {
+                if chosen.replace(true) {
+                    return;
+                }
+                if let Some(page) = weak.upgrade() {
+                    page.move_ticket(board, &key, vec![id.clone()]);
+                }
+                if let Some(dialog) = closing.upgrade() {
+                    dialog.close();
+                }
+            });
+        }
+        let closing = dialog.downgrade();
+        button("sy-move-cancel", "Cancel").connect_clicked(move |_| {
+            if let Some(dialog) = closing.upgrade() {
+                dialog.close();
+            }
+        });
+        // Also closed with Escape.
+        let weak = self.me.clone();
+        dialog.connect_closed(move |_| {
+            if let Some(page) = weak.upgrade().filter(|_| !chosen.get()) {
+                page.ctx.controller.cancel_move(board, &key);
+                page.redraw_later();
+            }
+        });
+        dialog.set_child(Some(&content));
+        self.asking.borrow().set(Some(&dialog));
+        dialog.present(Some(&self.root));
     }
 
     fn focused_name(&self) -> Option<String> {
@@ -556,18 +832,38 @@ impl BoardsPage {
 
     fn ticket_row(
         &self,
-        board: u64,
+        view: &BoardView,
         ticket: &BoardTicket,
         url: Option<String>,
         state: &AppState,
     ) -> gtk::ListBoxRow {
+        let board = view.id;
+        let moving = state.board_moves.contains_key(&(board, ticket.key.clone()));
         let content = card();
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let key = dim_label(&ticket.key);
         key.add_css_class("caption");
         key.set_hexpand(true);
         top.append(&key);
-        top.append(&self.ticket_menu(board, &ticket.key, url.clone()));
+        let mut targets = Vec::new();
+        if moving {
+            let spinner = gtk::Spinner::new();
+            spinner.set_widget_name(&format!("sy-ticket-moving-{}", ticket.key));
+            spinner.update_property(&[gtk::accessible::Property::Label("Moving")]);
+            spinner.start();
+            top.append(&spinner);
+            content.set_opacity(0.6);
+        } else if state.has(CAPABILITY_BOARD_MOVES) {
+            let others = move_targets(view, &ticket.key);
+            targets = view
+                .columns
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| others.iter().any(|other| std::ptr::eq(*other, *c)))
+                .map(|(at, c)| (at, c.name.clone(), c.status_ids.clone()))
+                .collect();
+        }
+        top.append(&self.ticket_menu(board, &ticket.key, url.clone(), targets));
         content.append(&top);
         content.append(&plain(&cut(&ticket.title, 300)));
         let facts = plain(&facts(ticket));
@@ -603,12 +899,20 @@ impl BoardsPage {
         drag.connect_prepare(move |_, _, _| {
             Some(gdk::ContentProvider::for_value(&value.to_value()))
         });
-        row.add_controller(drag);
+        if !moving {
+            row.add_controller(drag);
+        }
         row
     }
 
     /// What can be done with a ticket, for the keyboard too.
-    fn ticket_menu(&self, board: u64, key: &str, url: Option<String>) -> gtk::MenuButton {
+    fn ticket_menu(
+        &self,
+        board: u64,
+        key: &str,
+        url: Option<String>,
+        targets: Vec<MoveTarget>,
+    ) -> gtk::MenuButton {
         let menu = gtk::MenuButton::new();
         menu.set_icon_name("view-more-symbolic");
         menu.add_css_class("flat");
@@ -618,7 +922,8 @@ impl BoardsPage {
         let (weak, key) = (self.me.clone(), key.to_string());
         menu.set_create_popup_func(move |menu| {
             if menu.popover().is_none() {
-                menu.set_popover(Some(&menu_items(&weak, board, &key, url.clone())));
+                let items = menu_items(&weak, board, &key, url.clone(), &targets);
+                menu.set_popover(Some(&items));
             }
         });
         menu
@@ -688,6 +993,7 @@ fn menu_items(
     board: u64,
     key: &str,
     url: Option<String>,
+    targets: &[MoveTarget],
 ) -> gtk::Popover {
     let popover = gtk::Popover::new();
     let items = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -717,6 +1023,25 @@ fn menu_items(
             }
             if let Some(page) = weak.upgrade() {
                 page.open_url(&url);
+            }
+        });
+    }
+    if !targets.is_empty() {
+        let heading = dim_label("Move to");
+        heading.add_css_class("caption");
+        items.append(&heading);
+    }
+    for (at, name, to) in targets {
+        // Names from Jira: a button made with a label reads no markup and no mnemonic.
+        let target = item(format!("sy-ticket-move-{key}-{at}"), &cut(name, 60));
+        let (weak, closing) = (page.clone(), popover.downgrade());
+        let (ticket, to) = (key.to_string(), to.clone());
+        target.connect_clicked(move |_| {
+            if let Some(popover) = closing.upgrade() {
+                popover.popdown();
+            }
+            if let Some(page) = weak.upgrade() {
+                page.move_ticket(board, &ticket, to.clone());
             }
         });
     }

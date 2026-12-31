@@ -144,6 +144,8 @@ pub struct AppState {
     /// Why the boards could not be listed; the older ones stay.
     pub boards_error: Option<String>,
     pub(crate) boards_asked: u64,
+    /// Tickets being moved, and those for which the status is still to be chosen.
+    pub board_moves: crate::boards::Moves,
     /// What the plan screen shows; read only while it is on screen.
     pub plan: Option<std::sync::Arc<crate::plan::Read>>,
     /// Why the plan could not be read; its screen says it.
@@ -296,6 +298,7 @@ impl Default for AppState {
             capabilities: vec![],
             boards: None,
             boards_error: None,
+            board_moves: Default::default(),
             boards_asked: 0,
             plan: None,
             plan_error: None,

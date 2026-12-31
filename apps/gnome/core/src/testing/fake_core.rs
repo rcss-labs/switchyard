@@ -1261,6 +1261,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             if data.boards.is_some() {
                 can.push(switchyard_proto::CAPABILITY_JIRA_BOARDS);
             }
+            if data.boards.as_ref().is_some_and(|b| b.moves) {
+                can.push(switchyard_proto::CAPABILITY_BOARD_MOVES);
+            }
             if data.plan.is_some() {
                 can.push(switchyard_proto::CAPABILITY_PLAN);
             }
