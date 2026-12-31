@@ -916,6 +916,10 @@ async fn only_the_agents_own_run_speaks_for_a_lent_connection() {
     let own = json!({"session_id": other_id});
     let said = other.asks("below ", "runs.claim", &own);
     assert_eq!(said["error"]["code"], CONFLICT, "{said}");
+    // An app that an agent started still starts the others.
+    let third = json!({"session_id": id_of(&w.rig.scratch(json!({})).await)});
+    let said = other.asks("below ", "runs.claim", &third);
+    assert!(said["result"]["argv"].is_array(), "{said}");
 
     // What the agent itself starts is heard, also after it has left the run.
     let shown = of(&session, key(KEY_A));

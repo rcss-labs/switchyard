@@ -107,8 +107,9 @@ impl Engine {
     }
 
     /// Refuses a caller that stands below the run of another agent: who holds the run of a session
-    /// speaks for its agent. Only the parents count. An app that an agent has started again still
-    /// carries that agent's marker, and it starts them all.
+    /// speaks for its agent. Only for taking a run over: on Linux an app that an agent started
+    /// stays below that agent's run, and it starts them all. Only the parents count, so a process
+    /// that has left its run is not refused.
     pub(super) fn not_of_another_run(&self, session_id: &str) -> Result<(), RpcError> {
         let Peer::Process(pid) = peer::current() else {
             return Ok(());
