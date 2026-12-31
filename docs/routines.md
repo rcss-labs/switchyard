@@ -50,9 +50,9 @@ Before a run starts, each chosen connection is looked at. No agent is made, and 
 
 Put it right and press **Run now**. A machine that cannot be reached is found by the agent, which says so.
 
-The agent of the run can use those connections and no other saved one. A changed choice counts from the next run.
+The agent of the run can use those connections and no other saved one. A connection that you add counts from the next run. One that you take out is taken from the agents of earlier runs at once, also in the middle of a run, and with it each database that goes through it. A connection that is open then ends within about 20 seconds.
 
-**The access ends when the next run gets its agent,** or when you delete the routine. A next run that is skipped or needs you ends nothing. Until then you can go on with the last agent. The earlier agents stay open, without the connections. An agent also loses the access when it is finished or removed.
+**The access ends when the next run gets its agent,** or when you switch off or delete the routine. Switching it on again does not give it back: press **Run now** for a new agent. A next run that is skipped or needs you ends nothing, and neither does a routine that runs once and is off after its run. Until then you can go on with the last agent. The earlier agents stay open, without the connections. An agent also loses the access when it is finished or removed.
 
 ## Results
 

@@ -2042,8 +2042,12 @@ event routines_changed {}
   that is deleted, has no accepted key, holds back a refused login, lacks its password or lacks the
   server it goes through gives no agent, and a run `needs_you` whose `reason` names it. With
   connections a routine runs on this computer only.
-- The agent of a run is lent them before its launch is offered. The next run, and deleting the
-  routine, take them from the agents of earlier runs (see "Saved connections").
+- The agent of a run is lent them before its launch is offered. The next run, `enable` with
+  `on: false` and `delete` take them from the agents of earlier runs (see "Saved connections").
+  `save` and `approve` of an approved routine take from those agents the connections that are no
+  longer in it, and a database whose `through` is no longer in it; what is added is lent to the
+  next run only. The access ends before the change is written, and when it cannot be ended the call
+  fails and changes nothing in the routine. A `once` that is over takes nothing away.
 - `routines.connections` gives id, name and `kind` (the protocol) of every saved connection, to
   agents too. `propose` refuses an id that is not among them.
 - A host's link relays no `routines.*` method.

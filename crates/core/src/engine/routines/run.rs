@@ -306,7 +306,9 @@ impl Engine {
             .into_owned())
     }
 
-    /// What a stop of Core left of runs that were beginning.
+    /// What a stop of Core left of runs that were beginning. Nothing is lent here: an agent that
+    /// began to work has been lent its connections, and what it lacks since was taken from it. One
+    /// that was stopped before that has failed in `recover`.
     pub(in crate::engine) fn settle_routine_runs(&self) {
         let (Ok(runs), Ok(sessions)) = (self.store.all_routine_runs(), self.store.list_sessions())
         else {
@@ -317,22 +319,7 @@ impl Engine {
                 .iter()
                 .find(|s| s.routine.as_ref().is_some_and(|r| r.run_id == run.id));
             match made {
-                Some(session) => {
-                    // The stop may have been before its connections were lent.
-                    let entry = self.routines.book.get(&run.routine_id);
-                    if let Some(entry) = entry.filter(|_| !super::super::is_over(session.state)) {
-                        let connections = &entry.routine.connections;
-                        let lent = self.grant_routine_connections(
-                            &session.id,
-                            &run.routine_id,
-                            connections,
-                        );
-                        if let Err(why) = lent {
-                            tracing::warn!(session = %session.id, "nothing was lent: {why}");
-                        }
-                    }
-                    self.routine_session_changed(session)
-                }
+                Some(session) => self.routine_session_changed(session),
                 None => self.change_routine_run(&run.id, |run| {
                     run.state = RunState::Failed;
                     run.reason = Some(STOPPED_WHILE_BEGINNING.into());
