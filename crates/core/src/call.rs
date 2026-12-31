@@ -631,6 +631,7 @@ calls! {
         BoardsSend(switchyard_proto::SendTicket) = "boards.send",
         BoardsRetry(switchyard_proto::BoardKey) = "boards.retry",
         BoardsRemove(switchyard_proto::BoardKey) = "boards.remove",
+        BoardsMove(switchyard_proto::MoveTicket) = "boards.move",
         TemplatesSave(SaveTemplate) = "templates.save",
         TemplatesDelete(IdParams) = "templates.delete",
         TemplatesSort(IdsParams) = "templates.sort",
@@ -944,6 +945,14 @@ impl Call {
             }
             Call::BoardsRetry(p) | Call::BoardsRemove(p) if !id_ok(&p.key) => {
                 bad("key must be 1 to 256 characters")
+            }
+            Call::BoardsMove(p)
+                if !id_ok(&p.key)
+                    || p.to.is_empty()
+                    || p.to.len() > 100
+                    || !p.to.iter().all(|id| id_ok(id)) =>
+            {
+                bad("key must be 1 to 256 characters and to 1 to 100 status ids")
             }
             Call::SessionsContinue(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
             Call::SessionsPin(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
@@ -1470,6 +1479,7 @@ mod tests {
             BOARDS_SEND,
             BOARDS_RETRY,
             BOARDS_REMOVE,
+            BOARDS_MOVE,
             INBOX_REFRESH,
             INBOX_DIGEST,
             INBOX_MARK_SEEN,

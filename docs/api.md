@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `saved_servers`: see "Saved connections"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `engine_switch`: see "Switching the engine"; `launcher`: see "Desktop search"; `jira_boards`: see "Jira boards") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `saved_servers`: see "Saved connections"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `engine_switch`: see "Switching the engine"; `launcher`: see "Desktop search"; `jira_boards`, `board_moves`: see "Jira boards") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -414,6 +414,7 @@ Capability `jira_boards`. The setting `jira_boards` is `[{id, name, in_progress?
 | `boards.send` | `{board_id, key, repo_path?, base_branch?}` | `BoardSend` |
 | `boards.retry` | `{board_id, key}` | `BoardSend` |
 | `boards.remove` | `{board_id, key}` | `{}` |
+| `boards.move` | `{board_id, key, to: string[]}` | `{moved, choose: [{id, name}]}` (capability `board_moves`) |
 
 `BoardView`: `{id, name, kind, sprint?, me?, columns: [{name, status_ids: string[], tickets: BoardTicket[]}], sends: BoardSend[], read_at?, problem?, more}`. `kind` is `scrum`, `kanban` or `simple` (empty before the first read). `sprint` names the active sprints. `me` is the account of the login, to compare with `assignee_id`; absent when the token may not read it, or from an older Core. `more`: the board has more tickets than are shown (at most 500; finished ones only of the last 14 days). `sends` are the tickets that are on their way or have a problem: the column "Send to Agent". Those of a board that is no longer chosen are in the first board's.
 
@@ -427,9 +428,10 @@ Capability `jira_boards`. The setting `jira_boards` is `[{id, name, in_progress?
 - **In Progress.** With `in_progress`: the move whose target is that status. Without it: a ticket whose status has the category `indeterminate` is left where it is; else the one move into that category, of several targets the one called "In Progress". When the owner has to choose, `problem` is exactly "Choose what In Progress means for this board" and apps offer that setting. A move that asks for a field is not made.
 - **`boards.retry`** begins again at the failed step: a ticket that was moved is not moved again, and a session that was made is retried, not doubled. `boards.send` of a failed ticket does the same; with another `repo_path` a new session is made.
 - **`boards.remove`** takes the ticket out of `sends` and changes nothing in Jira and no session. -32005 while the ticket is on its way.
+- **`boards.move`** moves a ticket to another column and starts no agent. `to` holds status ids of one column: all of them for a drop on the column, one after the owner chose. Core makes the move that leads to one of them, answers `moved: true` and shows the ticket there at once; a ticket that stands in one of them already is left. When moves lead to several of them it changes nothing and answers `moved: false` with these in `choose`: ask the owner and call again with that id. It ends within 25 seconds. -32005 with a sentence when the workflow has no such move, Jira asks for a field, Jira refuses or does not answer, or the ticket is on its way to an agent. The board is read again after a move and after an error.
 - **After a stop of Core** a ticket that was being moved goes on if Jira says that it is in progress; every other one that was on its way shows as `failed` at its step, or follows the session that was made.
 - **The Inbox** does not list, count or suggest the item that Core stores for a ticket sent from a board, until its own search returns the ticket. An item that was there is used as it is.
-- **Local only.** A process of an agent is refused `boards.send`, `boards.retry` and `boards.remove` (-32014): agents open agents with `yard new`.
+- **Local only.** A process of an agent is refused `boards.send`, `boards.retry`, `boards.remove` and `boards.move` (-32014): agents open agents with `yard new`.
 
 ## Templates
 

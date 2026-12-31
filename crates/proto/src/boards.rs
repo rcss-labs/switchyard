@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 /// setting `jira_boards`.
 pub const CAPABILITY_JIRA_BOARDS: &str = "jira_boards";
 
+/// In `capabilities` of `system.ping`: Core has `boards.move`.
+pub const CAPABILITY_BOARD_MOVES: &str = "board_moves";
+
 /// `BoardSend.problem` when the owner has to say which status "In Progress" is; apps then offer
 /// a button to that setting.
 pub const PROBLEM_CHOOSE_IN_PROGRESS: &str = "Choose what In Progress means for this board";
@@ -173,4 +176,21 @@ pub struct SendTicket {
 pub struct BoardKey {
     pub board_id: u64,
     pub key: String,
+}
+
+/// `boards.move`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveTicket {
+    pub board_id: u64,
+    pub key: String,
+    /// The ids of the statuses that would do: those of a column, or the one the owner chose.
+    pub to: Vec<String>,
+}
+
+/// The answer of `boards.move`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketMoved {
+    pub moved: bool,
+    /// When it was not moved: the statuses it can go to, of which the owner chooses one.
+    pub choose: Vec<BoardStatus>,
 }

@@ -14,6 +14,10 @@ Each column of the page is a column of your board. A Scrum board shows its activ
 
 The filter works on the tickets that were read, so on a board with more than 500 it does not find the rest. **Assigned to me** is not offered when the token may not read your own account (`read:jira-user`).
 
+## Moving a ticket
+
+Drag a ticket to another column, or use **Move to** in its menu, and it is moved in Jira, by the rules of your workflow. No agent is started. When several statuses of the column would do, you are asked which one. A move that your workflow does not have, or that asks for a field, is not made: the page says why and the ticket stays where it is. The order of the tickets within a column is not changed.
+
 ## What the token needs
 
 Boards use the site, e-mail and API token of the Jira source.
@@ -76,4 +80,4 @@ A board that cannot be read keeps the last picture and says why above the column
 
 All of this was built from Atlassian's documentation and tested against stand-ins only. No real Jira site was used.
 
-Not there: moving tickets between the real columns, creating or editing tickets, backlogs, swimlanes and quick filters, Jira Data Center, and moving a ticket when its agent finishes.
+Not there: ordering tickets within a column, creating or editing tickets, backlogs, swimlanes and quick filters, Jira Data Center, and moving a ticket when its agent finishes.

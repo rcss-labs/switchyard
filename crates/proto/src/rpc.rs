@@ -459,6 +459,7 @@ pub mod method {
     pub const BOARDS_SEND: &str = "boards.send";
     pub const BOARDS_RETRY: &str = "boards.retry";
     pub const BOARDS_REMOVE: &str = "boards.remove";
+    pub const BOARDS_MOVE: &str = "boards.move";
     pub const INBOX_MARK_SEEN: &str = "inbox.mark_seen";
     pub const INBOX_DISMISS: &str = "inbox.dismiss";
     pub const INBOX_DISMISS_MANY: &str = "inbox.dismiss_many";

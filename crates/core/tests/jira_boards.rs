@@ -114,11 +114,14 @@ impl HttpClient for Jira {
                      "location": {"projectKey": "FIX"}}]}));
             }
             if path.ends_with("/configuration") {
-                let column = |name: &str, id: &str| json!({"name": name, "statuses": [{"id": id}]});
+                let column = |name: &str, ids: &[&str]| {
+                    let ids: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
+                    json!({"name": name, "statuses": ids})
+                };
                 return ok(
                     json!({"name": "Platform board", "type": "scrum", "columnConfig":
-                    {"columns": [column("To Do", TO_DO), column("In Progress", DOING),
-                        column("Done", "4")]}}),
+                    {"columns": [column("To Do", &[TO_DO]), column("In Progress", &[DOING, "5", "6"]),
+                        column("Done", &["4"])]}}),
                 );
             }
             if path.ends_with("/sprint") {
@@ -182,7 +185,14 @@ impl HttpClient for Jira {
             }
             return Ok(match self.move_status.load(Ordering::SeqCst) {
                 0 => {
-                    self.tickets.lock().unwrap().get_mut(key).unwrap().0 = DOING.into();
+                    let sent: Value =
+                        serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+                    let to = match sent["transition"]["id"].as_str().unwrap() {
+                        "21" => "5",
+                        "22" => "6",
+                        _ => DOING,
+                    };
+                    self.tickets.lock().unwrap().get_mut(key).unwrap().0 = to.into();
                     HttpResponse::json(201, &json!({}))
                 }
                 failing => HttpResponse::json(
@@ -796,6 +806,10 @@ async fn an_agent_cannot_send_a_ticket() {
         ),
         ("boards.retry", json!({"board_id": 7, "key": "FIX-1"})),
         ("boards.remove", json!({"board_id": 7, "key": "FIX-1"})),
+        (
+            "boards.move",
+            json!({"board_id": 7, "key": "FIX-1", "to": [DOING]}),
+        ),
     ] {
         let call = Call::parse(method, &params).unwrap();
         let refused = peer::serve(None, engine.call(&Scope::Local, call))
@@ -1075,4 +1089,78 @@ async fn a_send_of_a_board_that_is_no_longer_chosen_stays_in_sight() {
         .await;
     assert_eq!(b.settled("FIX-1").await.unwrap().state, SendState::Started);
     assert_eq!(b.store.board_send("FIX-1").unwrap().unwrap().board_id, 8);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ticket_is_moved_to_another_column() {
+    let mut b = boards().await;
+    let to = |to: Value| json!({"board_id": 7, "key": "FIX-1", "to": to});
+    let answer = b.rig.ok("boards.move", to(json!([DOING, "5", "6"]))).await;
+    assert_eq!(answer, json!({"moved": true, "choose": []}));
+    assert_eq!(b.jira.status_of("FIX-1"), DOING);
+    // The board has it there at once, not only after the next read; and no agent came of it.
+    b.jira.hold_boards.store(true, Ordering::SeqCst);
+    let view = b.view().await;
+    let doing = &view["columns"][1]["tickets"][0];
+    assert_eq!(doing["key"], "FIX-1", "{view}");
+    assert_eq!(doing["status"], "In Progress");
+    assert_eq!(view["sends"], json!([]));
+    b.jira.hold_boards.store(false, Ordering::SeqCst);
+    assert!(b.sessions().await.is_empty());
+
+    // One that stands there already is not moved again.
+    let answer = b.rig.ok("boards.move", to(json!([DOING]))).await;
+    assert_eq!(answer["moved"], true);
+    assert_eq!(b.jira.moves.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn of_several_statuses_in_a_column_the_owner_chooses() {
+    let mut b = boards().await;
+    b.jira.two_ways.store(true, Ordering::SeqCst);
+    let to = |to: Value| json!({"board_id": 7, "key": "FIX-1", "to": to});
+    let answer = b.rig.ok("boards.move", to(json!([DOING, "5", "6"]))).await;
+    let choose = json!([{"id": "5", "name": "In Review"}, {"id": "6", "name": "Testing"}]);
+    assert_eq!(answer, json!({"moved": false, "choose": choose}));
+    assert_eq!(b.jira.status_of("FIX-1"), TO_DO);
+    b.rig.ok("boards.move", to(json!(["6"]))).await;
+    assert_eq!(b.jira.status_of("FIX-1"), "6");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_that_cannot_be_made_says_why_and_changes_nothing() {
+    let mut b = boards().await;
+    let to = |key: &str, to: &str| json!({"board_id": 7, "key": key, "to": [to]});
+    // The workflow has no such move.
+    let (code, why) = b.rig.err("boards.move", to("FIX-1", "4")).await;
+    assert_eq!(code, error_code::CONFLICT);
+    assert_eq!(why, "FIX-1 cannot go from To Do to Done.");
+    // Not a status, not a ticket and not a board that are shown.
+    for params in [
+        to("FIX-1", "77"),
+        to("FIX-99", DOING),
+        json!({"board_id": 8, "key": "FIX-1", "to": [DOING]}),
+        json!({"board_id": 7, "key": "FIX-1", "to": []}),
+    ] {
+        b.rig.err("boards.move", params).await;
+    }
+    // Jira says no.
+    b.jira.move_status.store(403, Ordering::SeqCst);
+    let (_, why) = b.rig.err("boards.move", to("FIX-1", DOING)).await;
+    assert!(!why.contains(TOKEN), "{why}");
+    assert_eq!(b.jira.status_of("FIX-1"), TO_DO);
+    assert_eq!(b.view().await["columns"][0]["tickets"][0]["key"], "FIX-1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ticket_on_its_way_to_an_agent_is_not_moved_meanwhile() {
+    let mut b = boards().await;
+    b.jira.hold.store(true, Ordering::SeqCst);
+    b.send("FIX-1").await;
+    let params = json!({"board_id": 7, "key": "FIX-1", "to": [DOING]});
+    let (code, why) = b.rig.err("boards.move", params).await;
+    assert_eq!(code, error_code::CONFLICT);
+    assert!(why.contains("on its way"), "{why}");
+    b.jira.hold.store(false, Ordering::SeqCst);
+    b.settled("FIX-1").await;
 }

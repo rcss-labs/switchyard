@@ -10,14 +10,14 @@ use std::path::Path;
 use std::time::Duration;
 use switchyard_intake::jira::JiraSource;
 use switchyard_intake::jira_boards::{
-    move_to_progress, sorted_into, BoardTickets, Column, Progress, Status, Ticket,
+    move_to_progress, sorted_into, way_to, BoardTickets, Column, Progress, Status, Ticket, Way,
 };
 use switchyard_intake::{IntakeError, Token};
 use switchyard_proto::{
     AvailableBoards, BoardColumn, BoardInfo, BoardKey, BoardSend, BoardStatus, BoardTicket,
-    BoardView, BoardsAvailable, CreateSession, JiraBoardChoice, SendState, SendStep, SendTicket,
-    SourceKind, SuggestConfidence, SuggestMethod, WorkspaceRequest, WorkspaceSuggestion,
-    PROBLEM_CHOOSE_IN_PROGRESS,
+    BoardView, BoardsAvailable, CreateSession, JiraBoardChoice, MoveTicket, SendState, SendStep,
+    SendTicket, SourceKind, SuggestConfidence, SuggestMethod, TicketMoved, WorkspaceRequest,
+    WorkspaceSuggestion, PROBLEM_CHOOSE_IN_PROGRESS,
 };
 use switchyard_secrets::Secret;
 use switchyard_store::StoredSend;
@@ -25,6 +25,13 @@ use switchyard_workspace::{expand_tilde, git};
 
 const AGENTS_OPEN_WITH_YARD: &str =
     "An agent opens agents with `yard new`, not from a board. Only the owner sends a ticket.";
+const ONLY_THE_OWNER_MOVES: &str = "Only the owner moves a ticket on a board.";
+const MOVE_UNCLEAR: &str =
+    "Jira did not answer in time. Look where the ticket is before you move it again.";
+/// How long an app waits for the move of a ticket to another column.
+const OWN_MOVE_LIMIT: Duration = Duration::from_secs(25);
+/// Jira's boards show a move a moment after it was made.
+const SHOWN_AFTER: Duration = Duration::from_secs(2);
 const ASKS_FOR_FIELDS: &str =
     "Jira asks for more to move this ticket. Move it in Jira, then press Retry.";
 /// A board that was read longer ago than this is read again when it is looked at.
@@ -330,6 +337,93 @@ impl Engine {
         let mut tasks = self.tasks.lock().unwrap();
         tasks.retain(|task| !task.is_finished());
         tasks.push(tokio::spawn(task));
+    }
+
+    // ---- moving a ticket to another column ----
+
+    pub(super) async fn boards_move(&self, p: MoveTicket) -> ApiResult {
+        self.not_an_agent("", ONLY_THE_OWNER_MOVES)?;
+        self.chosen_board(p.board_id)
+            .ok_or_else(|| not_found("board"))?;
+        let _deciding = self.deciding(&p.key).await;
+        if self.is_worked_on(&p.key) {
+            return Err(conflict(format!("{} is on its way: wait a moment.", p.key)));
+        }
+        self.ticket_of(p.board_id, &p.key).await?;
+        let columns = self.kept_read(p.board_id).unwrap_or_default().columns;
+        let column = columns
+            .iter()
+            .find(|column| p.to.iter().all(|id| column.status_ids.contains(id)))
+            .ok_or_else(|| not_found("column of this board"))?;
+        let done = tokio::time::timeout(OWN_MOVE_LIMIT, self.move_to_column(&p, &column.name))
+            .await
+            .unwrap_or_else(|_| Err(MOVE_UNCLEAR.into()));
+        // Also after an error: the board then shows where the ticket really is.
+        let engine = self.arc();
+        self.boards_spawn(async move {
+            tokio::time::sleep(SHOWN_AFTER).await;
+            engine.read_board(p.board_id).await;
+        });
+        to_value(&done.map_err(conflict)?)
+    }
+
+    async fn move_to_column(&self, p: &MoveTicket, column: &str) -> Result<TicketMoved, String> {
+        let (jira, token) = self.boards_jira().await?;
+        let said = |e: IntakeError| words(&e, &token);
+        let current = jira.status_of(&p.key).await.map_err(said)?;
+        let there = match p.to.contains(&current.id) {
+            true => current,
+            false => {
+                let moves = jira.moves(&p.key).await.map_err(said)?;
+                match way_to(&moves, &p.to) {
+                    Way::Move(one) => {
+                        jira.move_ticket(&p.key, &one.id).await.map_err(said)?;
+                        one.to
+                    }
+                    Way::Choose(statuses) => {
+                        let status = |s: Status| BoardStatus {
+                            id: s.id,
+                            name: s.name,
+                        };
+                        return Ok(TicketMoved {
+                            moved: false,
+                            choose: statuses.into_iter().map(status).collect(),
+                        });
+                    }
+                    Way::AsksForFields => {
+                        return Err(
+                            "Jira asks for more to move this ticket. Move it in Jira.".into()
+                        )
+                    }
+                    Way::NoSuchMove => {
+                        let from = current.name;
+                        return Err(format!("{} cannot go from {from} to {column}.", p.key));
+                    }
+                }
+            }
+        };
+        self.show_moved(&p.key, &there);
+        Ok(TicketMoved {
+            moved: true,
+            choose: Vec::new(),
+        })
+    }
+
+    /// Puts the ticket where it stands now on every board that was read.
+    fn show_moved(&self, key: &str, status: &Status) {
+        let mut shown_on = Vec::new();
+        for (id, read) in self.boards.reads.lock().unwrap().iter_mut() {
+            let tickets = read.tickets.iter_mut().flat_map(|t| &mut t.tickets);
+            for ticket in tickets.filter(|ticket| ticket.key == key) {
+                ticket.status_id = status.id.clone();
+                ticket.status = status.name.clone();
+                ticket.category = status.category.clone();
+                shown_on.push(*id);
+            }
+        }
+        for id in shown_on {
+            self.bus.publish(&Event::BoardsChanged { id });
+        }
     }
 
     // ---- sending a ticket ----
