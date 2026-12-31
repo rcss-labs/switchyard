@@ -106,6 +106,29 @@ impl Engine {
         }
     }
 
+    /// Refuses a caller that stands below the run of another agent: who holds the run of a session
+    /// speaks for its agent. Only the parents count. An app that an agent has started again still
+    /// carries that agent's marker, and it starts them all.
+    pub(super) fn not_of_another_run(&self, session_id: &str) -> Result<(), RpcError> {
+        let Peer::Process(pid) = peer::current() else {
+            return Ok(());
+        };
+        let chain = ancestry(pid).unwrap_or_default();
+        match placed(pid, &chain, &self.run_yards()) {
+            Asker::Below(other) if other != session_id => {
+                tracing::warn!(
+                    session = session_id,
+                    pid,
+                    "refused: caller is another agent's process"
+                );
+                Err(refused(
+                    "An agent cannot take over the run of another agent.",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Is the caller the run of this session? A session with no run yet is answered for by anyone.
     pub(super) fn is_its_run(&self, session_id: &str) -> bool {
         is_run_of(peer::current(), session_id, &self.run_yards())

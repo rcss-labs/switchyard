@@ -868,12 +868,13 @@ async fn only_the_agents_own_run_speaks_for_a_lent_connection() {
     const REFUSED: i64 = error_code::CALLER_REFUSED;
     let mut w = world().await;
     let id = w.trusted("db1").await;
+    // Started first: this process holds the run of `session`, and would start it as its agent.
+    let other_id = id_of(&w.rig.scratch(json!({})).await);
+    let mut other = OtherRun::start(&w, &other_id);
     let session = w.agent().await;
     w.lend(&session, &[&id]);
     let idle = id_of(&w.rig.scratch(json!({})).await);
     w.lend(&idle, &[&id]);
-    let other = id_of(&w.rig.scratch(json!({})).await);
-    let mut other = OtherRun::start(&w, &other);
     let before = w.saved(&id).await;
     let of = |session: &str, extra: Value| {
         let of = json!({"session_id": session, "id": id, "revision": before["revision"],
@@ -907,6 +908,14 @@ async fn only_the_agents_own_run_speaks_for_a_lent_connection() {
         }
         assert_eq!(w.saved(&id).await, before, "{method}");
     }
+    // Nor does one become the agent's run by claiming it, which would also give the caller all
+    // that the agent is started with. For its own agent it gets the usual answer.
+    let claim = |session: &str| json!({"session_id": session, "take_over": true});
+    let said = other.asks("below ", "runs.claim", &claim(&session));
+    assert_eq!(said["error"]["code"], REFUSED, "{said}");
+    let own = json!({"session_id": other_id});
+    let said = other.asks("below ", "runs.claim", &own);
+    assert_eq!(said["error"]["code"], CONFLICT, "{said}");
 
     // What the agent itself starts is heard, also after it has left the run.
     let shown = of(&session, key(KEY_A));
