@@ -224,6 +224,8 @@ impl Engine {
         };
         if let Err(why) = self.routine_connections_ready(entry) {
             end(RunState::NeedsYou, why);
+        } else if let Err(why) = self.routine_folder_ready(entry, by_hand).await {
+            end(RunState::NeedsYou, why);
         } else if let Err(why) = self.start_routine_agent(entry, &run).await {
             end(RunState::Failed, why);
         }
@@ -292,7 +294,7 @@ impl Engine {
     }
 
     /// The folder of a routine's own, the same for each of its runs.
-    async fn routine_folder(&self, host: &str, id: &str) -> Result<String, String> {
+    pub(super) async fn routine_folder(&self, host: &str, id: &str) -> Result<String, String> {
         let ws = self.workspace(host).map_err(|e| e.message)?;
         let home = ws.home().await.map_err(|e| e.0)?;
         let root = switchyard_workspace::expand_tilde(

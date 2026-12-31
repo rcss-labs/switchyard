@@ -2044,6 +2044,13 @@ event routines_changed {}
   that is deleted, has no accepted key, holds back a refused login, lacks its password or lacks the
   server it goes through gives no agent, and a run `needs_you` whose `reason` names it. With
   connections a routine runs on this computer only.
+- With connections and `workspace.kind: "own"`, a run is also `needs_you` when what the tools read in
+  that folder differs from what the owner accepted: `.claude`, `.codex` and `.agents` with all in
+  them, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `AGENTS.override.md`. `reason`
+  names up to three of the files. `run_now` accepts exactly what the last such run told of; when
+  they changed again, that run is `needs_you` too. Links are compared by where they lead and never
+  followed. More than 1000 files or 64 MB is always `needs_you`. The accepted hashes are in
+  `routines.json` (`tool_settings`, `tool_settings_told`) and in no answer.
 - The agent of a run is lent them before its launch is offered. The next run, `enable` with
   `on: false` and `delete` take them from the agents of earlier runs (see "Saved connections").
   `save` and `approve` of an approved routine take from those agents the connections that are no

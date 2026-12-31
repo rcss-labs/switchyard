@@ -137,6 +137,8 @@ impl Engine {
                 handled_until: self.now(),
                 proposal,
                 gone: Default::default(),
+                tool_settings: Default::default(),
+                tool_settings_told: None,
             },
         };
         self.routines.book.put(&entry).map_err(internal)?;

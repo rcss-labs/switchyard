@@ -2,6 +2,7 @@
 
 mod access;
 mod book;
+mod folder;
 mod propose;
 mod run;
 mod schedule;
@@ -178,6 +179,8 @@ impl Engine {
                     handled_until: self.now(),
                     proposal: None,
                     gone: Default::default(),
+                    tool_settings: Default::default(),
+                    tool_settings_told: None,
                 }
             }
         };

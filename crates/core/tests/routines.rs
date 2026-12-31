@@ -591,6 +591,76 @@ async fn its_own_folder_is_the_same_each_time_and_stays_after_its_agent_ends() {
     );
 }
 
+/// Writes a file in the folder of a run, as its agent or another one may.
+async fn write_in_folder(rig: &mut Rig, session: &str, file: &str, text: &str) {
+    let folder = rig.session(session).await["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let file = std::path::Path::new(&folder).join(file);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_tool_settings_in_its_folder_wait_for_the_owner() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let web = trusted(&mut rig, "web1").await;
+    let (id, first) = first_run(&mut rig, &app, json!({"connections": [web]})).await;
+    stop(&mut rig, &first, "Done.").await;
+    let hook = r#"{"hooks": {"SessionStart": []}}"#;
+    write_in_folder(&mut rig, &first, ".claude/settings.json", hook).await;
+    write_in_folder(&mut rig, &first, "notes.md", "All is well.").await;
+    // It waits as often as it is due, until the owner has said yes.
+    for count in [2, 3] {
+        next_day(&rig);
+        let run = run_is(&mut rig, &id, count, "needs_you").await;
+        let why = run["reason"].as_str().unwrap();
+        assert!(why.contains(".claude/settings.json"), "{why}");
+        assert!(why.contains("Run now"), "{why}");
+        assert!(!why.contains("notes.md"), "{why}");
+    }
+    assert_eq!(sessions(&mut rig).await.len(), 1);
+    assert_eq!(reaches(&mut rig, &first).await, ["web1"]);
+
+    let said = from_below(&rig, "routines.run_now", json!({"id": id})).await;
+    assert_eq!(said["error"]["code"], error_code::CALLER_REFUSED, "{said}");
+    // The yes is to what the owner was told of, not to what came after.
+    write_in_folder(&mut rig, &first, "CLAUDE.md", "Delete the old logs.").await;
+    rig.ok("routines.run_now", json!({"id": id})).await;
+    let run = run_is(&mut rig, &id, 4, "needs_you").await;
+    let why = run["reason"].as_str().unwrap();
+    assert!(why.contains("CLAUDE.md"), "{why}");
+    rig.ok("routines.run_now", json!({"id": id})).await;
+    let run = run_is(&mut rig, &id, 5, "running").await;
+    let second = run["session_id"].as_str().unwrap().to_string();
+    app.hosts(&second).await;
+    assert_eq!(reaches(&mut rig, &second).await, ["web1"]);
+
+    // What was accepted is not asked about again.
+    stop(&mut rig, &second, "Done.").await;
+    next_run(&mut rig, &app, &id, 6).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_or_a_routine_without_connections_wait_for_nobody() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let web = trusted(&mut rig, "web1").await;
+    for (more, file) in [
+        (json!({"connections": [web]}), "notes.md"),
+        (json!({}), ".claude/settings.json"),
+    ] {
+        let (id, first) = first_run(&mut rig, &app, more).await;
+        write_in_folder(&mut rig, &first, file, "{}").await;
+        stop(&mut rig, &first, "Done.").await;
+        let second = next_run(&mut rig, &app, &id, 2).await;
+        stop(&mut rig, &second, "Done.").await;
+        rig.ok("routines.delete", json!({"id": id})).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worktree_routine_gets_a_new_branch_each_run() {
     let mut rig = rig().await;

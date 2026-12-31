@@ -1,6 +1,7 @@
 //! The routines, in a file of their own that is written as `templates.json` is.
 
 use super::super::templates::{aside, write};
+use super::folder::ToolSettings;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,7 +11,7 @@ use std::sync::Mutex;
 use switchyard_proto::{RoutineInput, RoutineProposal};
 
 /// The fields this version writes. Others of a later version stay as they are.
-const FIELDS: [&str; 14] = [
+const FIELDS: [&str; 16] = [
     "id",
     "name",
     "prompt",
@@ -25,6 +26,8 @@ const FIELDS: [&str; 14] = [
     "handled_until",
     "proposal",
     "gone",
+    "tool_settings",
+    "tool_settings_told",
 ];
 
 /// A routine as it is stored.
@@ -41,6 +44,12 @@ pub(super) struct Entry {
     /// The names of its connections that were deleted, by their ids.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub gone: BTreeMap<String, String>,
+    /// What the owner accepted of the tool settings in its own folder.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_settings: ToolSettings,
+    /// Those that they were told of since: a run by hand accepts these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_settings_told: Option<ToolSettings>,
 }
 
 impl Entry {
