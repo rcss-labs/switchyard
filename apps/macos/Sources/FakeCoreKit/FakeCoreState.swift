@@ -442,6 +442,7 @@ public final class FakeCoreState: @unchecked Sendable {
         // Calendar and held notifications
             capabilities += lock.withLock { calendar.capabilities }.map(JSONValue.string)
             if lock.withLock({ boards.offered }) { capabilities.append(.string(Capabilities.jiraBoards)) }
+            if lock.withLock({ boards.offered && boards.moves }) { capabilities.append(.string(Capabilities.boardMoves)) }
             return capabilities.isEmpty ? ["version": "0.1.0-fake"] : ["version": "0.1.0-fake", "capabilities": .array(capabilities)]
         case "terminals.register":
             guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: terminals.register") }

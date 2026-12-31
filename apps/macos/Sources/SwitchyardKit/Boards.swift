@@ -126,6 +126,15 @@ public struct BoardView: Codable, Sendable, Equatable, Identifiable {
 public enum BoardsEmpty: Equatable, Sendable { case noneChosen, reading, failed(String) }
 
 extension BoardView {
+    /// Puts the ticket on top of the column it goes to, where it is seen. One that is there already keeps its place.
+    mutating func place(_ move: BoardMove) {
+        guard let to = columns.firstIndex(where: { !Set($0.statusIds).isDisjoint(with: move.to) }),
+              let from = columns.firstIndex(where: { $0.tickets.contains { $0.key == move.key } }), from != to,
+              let ticket = columns[from].tickets.first(where: { $0.key == move.key }) else { return }
+        columns[from].tickets.removeAll { $0.key == move.key }
+        columns[to].tickets.insert(ticket, at: 0)
+    }
+
     /// Core answered before Jira did: nothing is known of this board yet.
     public var neverRead: Bool { readAt == nil && problem == nil }
 }
@@ -138,8 +147,30 @@ public enum BoardWords {
     }
 }
 
-/// Where something is dropped: only the column "Send to Agent" takes it.
-public enum BoardDropTarget: Sendable { case send, column }
+/// Where something is dropped: "Send to Agent", or a column of the board with its `statusIds`.
+public enum BoardDropTarget: Sendable, Equatable { case send, column([String]) }
+
+/// The answer of `boards.move`. Not moved: the owner chooses one of `choose`.
+public struct TicketMoved: Codable, Sendable, Equatable {
+    public var moved: Bool
+    public var choose: [BoardStatus]
+    public init(moved: Bool, choose: [BoardStatus] = []) { self.moved = moved; self.choose = choose }
+}
+
+/// A ticket on its way to the column that has these statuses.
+struct BoardMove: Equatable, Sendable {
+    var board: UInt64
+    var key: String
+    var to: [String]
+}
+
+/// Several statuses of the column would do: "Move FIX-1 to:".
+public struct BoardMoveQuestion: Equatable, Sendable, Identifiable {
+    let move: BoardMove
+    public let choose: [BoardStatus]
+    public var id: String { move.key }
+    public var title: String { "Move \(move.key) to:" }
+}
 
 extension CoreClient {
     public func availableBoards(query: String) async throws -> BoardsAvailable {
@@ -161,6 +192,16 @@ extension CoreClient {
     }
     public func removeTicket(board: UInt64, key: String) async throws {
         try await call("boards.remove", params: ["board_id": .number(Double(board)), "key": .string(key)])
+    }
+    /// Core may take 25 s for it.
+    public func moveTicket(board: UInt64, key: String, to: [String]) async throws -> TicketMoved {
+        do {
+            return try await call("boards.move", params: ["board_id": .number(Double(board)), "key": .string(key), "to": .array(to.map(JSONValue.string))],
+                                  timeout: .seconds(30))
+        } catch CoreError.rpc(let code, let message) where code == CoreError.conflictCode {
+            // Nothing was "already decided": the sentence of Core says it all.
+            throw CoreError.rpc(code: CoreError.refusedCode, message: message)
+        }
     }
 }
 
@@ -235,6 +276,8 @@ public struct SavedBoardAssignee: Codable, Equatable, Sendable {
 public final class BoardsModel {
     /// Core has the capability `jira_boards`.
     public internal(set) var supported = false
+    /// Core has the capability `board_moves`.
+    public internal(set) var movesSupported = false
     public private(set) var views: [BoardView] = []
     /// The board the owner switched to; nil is the first.
     private var selected: UInt64?
@@ -243,6 +286,11 @@ public final class BoardsModel {
     public private(set) var refreshing = false
     /// Tickets with a call on its way: nothing second is sent for them.
     public private(set) var busy: Set<String> = []
+    private var moves: [BoardMove] = []
+    private var questions: [BoardMoveQuestion] = []
+    /// What the owner has to choose now; the next one follows.
+    public var question: BoardMoveQuestion? { questions.first }
+    @ObservationIgnored private var dragged: (board: UInt64, key: String)?
     @ObservationIgnored weak var store: AppStore?
     /// An answer to an older question does not replace a newer one.
     @ObservationIgnored private var asked = 0
@@ -257,7 +305,12 @@ public final class BoardsModel {
     /// The sidebar has the page: Core knows boards and one is chosen.
     public var shown: Bool { supported && store?.settings.jiraBoards?.isEmpty == false }
 
-    public var current: BoardView? { views.first { $0.id == selected } ?? views.first }
+    /// The board as it is shown: a ticket that is being moved stands in its new column, whatever Core lists meanwhile.
+    public var current: BoardView? {
+        guard var board = views.first(where: { $0.id == selected }) ?? views.first else { return nil }
+        for move in moves where move.board == board.id { board.place(move) }
+        return board
+    }
 
     public var emptyNote: BoardsEmpty {
         if store?.settings.jiraBoards?.isEmpty != false { return .noneChosen }
@@ -390,15 +443,91 @@ public final class BoardsModel {
         if await store.run({ try await store.client.refreshBoard(id) }) != nil { await load() }
     }
 
-    /// true: the drop was taken and the ticket is sent.
+    /// A drag of a ticket began. Its text alone does not say that it is a ticket, nor of which board.
+    public func startDrag(_ key: String) { dragged = current.map { ($0.id, key) } }
+
+    /// The dragged ticket can be dropped there.
+    public func takes(_ target: BoardDropTarget) -> Bool {
+        guard let dragged, dragged.board == current?.id else { return false }
+        switch target {
+        case .send: return !busy.contains(dragged.key) && column(of: dragged.key) != nil
+        case .column(let statusIds): return canMove(dragged.key, to: statusIds)
+        }
+    }
+
+    /// true: the drop was taken and the ticket is sent, or moved.
     @discardableResult
-    public func drop(_ dragged: [String], on target: BoardDropTarget) -> Bool {
-        guard target == .send, let key = dragged.first, let board = current, !busy.contains(key),
-              board.columns.contains(where: { unsent(in: $0).contains { $0.key == key } }) else { return false }
+    public func drop(_ texts: [String], on target: BoardDropTarget) -> Bool {
+        guard let key = texts.first else { return false }
+        if case .column(let statusIds) = target {
+            guard let dragged, dragged == (current?.id, key) else { return false }
+            return move(key, to: statusIds)
+        }
+        guard let board = current, !busy.contains(key), column(of: key) != nil else { return false }
         // Noted before anything is awaited: a second drop finds it.
         busy.insert(key)
         Task { await deliver(key, board: board.id) { try await $0.sendTicket(board: board.id, key: key, repoPath: nil, baseBranch: nil) } }
         return true
+    }
+
+    /// The column that a ticket which is not on its way to an agent stands in.
+    private func column(of key: String) -> BoardColumn? {
+        current?.columns.first { unsent(in: $0).contains { $0.key == key } }
+    }
+
+    private func canMove(_ key: String, to statusIds: [String]) -> Bool {
+        guard !busy.contains(key), let from = column(of: key) else { return false }
+        return moveTargets(from: from).contains { $0.statusIds == statusIds }
+    }
+
+    /// "Move to" of the tickets of a column. Empty when Core cannot move them.
+    public func moveTargets(from column: BoardColumn) -> [BoardColumn] {
+        guard movesSupported else { return [] }
+        return (current?.columns ?? []).filter { !$0.statusIds.isEmpty && $0.statusIds != column.statusIds }
+    }
+
+    /// The ticket is shown in the column it goes to, and Jira has not said yes yet.
+    public func isMoving(_ key: String) -> Bool { moves.contains { $0.key == key && $0.board == current?.id } }
+
+    /// Moves a ticket to the column with these statuses. false: it cannot go there.
+    @discardableResult
+    public func move(_ key: String, to statusIds: [String]) -> Bool {
+        guard let board = current?.id, canMove(key, to: statusIds) else { return false }
+        let move = BoardMove(board: board, key: key, to: statusIds)
+        busy.insert(key)
+        moves.append(move)
+        Task { await deliver(move, to: statusIds) }
+        return true
+    }
+
+    /// The status the owner chose; nil is "Cancel".
+    public func answer(_ question: BoardMoveQuestion, with status: BoardStatus?) {
+        guard let i = questions.firstIndex(of: question) else { return }
+        questions.remove(at: i)
+        guard let status else { return end(question.move) }
+        Task { await deliver(question.move, to: [status.id]) }
+    }
+
+    private func deliver(_ move: BoardMove, to statusIds: [String]) async {
+        guard let store, let answer = await store.run({ try await store.client.moveTicket(board: move.board, key: move.key, to: statusIds) }) else {
+            return end(move)
+        }
+        guard answer.moved else {
+            if answer.choose.isEmpty { end(move) } else { questions.append(BoardMoveQuestion(move: move, choose: answer.choose)) }
+            return
+        }
+        if let i = views.firstIndex(where: { $0.id == move.board }) {
+            views[i].place(move)
+            // A list asked before this answer can have the ticket in its old column.
+            staleUpTo = asked
+        }
+        end(move)
+        await load()
+    }
+
+    private func end(_ move: BoardMove) {
+        moves.removeAll { $0 == move }
+        busy.remove(move.key)
     }
 
     /// From the menu of a ticket, and with a repository after `needs_you`.

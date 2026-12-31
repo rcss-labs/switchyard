@@ -448,6 +448,7 @@ public final class AppStore {
         aws.supported = caps.contains(Capabilities.awsInbox)
         if aws.supported { Task { await aws.load() } }
         boards.supported = caps.contains(Capabilities.jiraBoards)
+        boards.movesSupported = boards.supported && caps.contains(Capabilities.boardMoves)
         if boards.supported { Task { await boards.load() } }
         else if route == .boards { route = .inbox }
         calendar.supported = caps.contains(Capabilities.calendar)

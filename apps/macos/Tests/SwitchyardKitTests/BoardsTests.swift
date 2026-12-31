@@ -35,11 +35,9 @@ import FakeCoreKit
         #expect(sent(server, "boards.send") == 1)
     }
 
-    @Test func aDropOnAnotherColumnDoesNothing() async throws {
+    @Test func textThatIsNoTicketOfThisBoardIsNotSent() async throws {
         let (server, store) = try await loaded()
         defer { server.stop() }
-        #expect(!store.boards.drop(["FIX-1"], on: .column))
-        // Nor does text that is no ticket of this board.
         #expect(!store.boards.drop(["some other text"], on: .send))
         try await Task.sleep(for: .milliseconds(200))
         #expect(sent(server, "boards.send") == 0)
@@ -287,6 +285,232 @@ import FakeCoreKit
         #expect(option.title == String(repeating: "n", count: 39) + "…")
         store.boards.chooseAssignee(option.choice)
         #expect(shownKeys(store) == ["FIX-1"])
+    }
+
+    // MARK: Moving a ticket to another column
+
+    private static let done = ["5", "6"]
+    private static let choices = [BoardStatus(id: "5", name: "Released"), BoardStatus(id: "6", name: "Dropped")]
+
+    /// To Do (FIX-1 of Bo, FIX-2 of al), In Progress (FIX-3), Done with two statuses, and a column without any.
+    private func movable(moves: Bool = true, _ setUp: (FakeCoreState) -> Void = { _ in }) async throws -> (FakeCoreServer, AppStore) {
+        try await loaded {
+            $0.offerBoards(moves: moves)
+            var views = $0.boardViews
+            views[0].columns += [BoardColumn(name: "Done", statusIds: Self.done, tickets: []), BoardColumn(name: "Parked", statusIds: [], tickets: [])]
+            $0.setBoardViews(views)
+            setUp($0)
+        }
+    }
+    /// The keys of each column, as they are shown.
+    private func columns(_ store: AppStore) -> [[String]] {
+        (store.boards.current?.columns ?? []).map { store.boards.tickets(in: $0).map(\.key) }
+    }
+    private func dragged(_ key: String, to statusIds: [String], _ store: AppStore) -> Bool {
+        store.boards.startDrag(key)
+        return store.boards.drop([key], on: .column(statusIds))
+    }
+    private func move(_ key: String, _ to: [String], board: UInt64 = 1) -> FakeBoards.ReceivedMove { .init(board: board, key: key, to: to) }
+
+    @Test func aDropOnAnotherColumnMovesTheTicketOnce() async throws {
+        let (server, store) = try await movable()
+        defer { server.stop() }
+        server.delays["boards.move"] = .milliseconds(300)
+        store.boards.startDrag("FIX-1")
+        #expect(store.boards.takes(.column(Self.done)))
+        #expect(store.boards.drop(["FIX-1"], on: .column(Self.done)))
+        // Shown there at once, and not taken a second time.
+        #expect(columns(store) == [["FIX-2"], ["FIX-3"], ["FIX-1"], []])
+        #expect(store.boards.isMoving("FIX-1"))
+        #expect(!dragged("FIX-1", to: ["3"], store))
+        #expect(!store.boards.drop(["FIX-1"], on: .send))
+        #expect(await waitUntil { !store.boards.isMoving("FIX-1") })
+        #expect(columns(store) == [["FIX-2"], ["FIX-3"], ["FIX-1"], []])
+        #expect(server.state.receivedBoardMoves == [move("FIX-1", Self.done)])
+        #expect(sent(server, "boards.send") == 0)
+        #expect(store.toast == nil)
+    }
+
+    @Test func aDropThatFitsNoColumnCallsNothing() async throws {
+        let (server, store) = try await movable()
+        defer { server.stop() }
+        store.boards.startDrag("FIX-1")
+        #expect(!store.boards.takes(.column(["1"])))
+        #expect(!store.boards.drop(["FIX-1"], on: .column(["1"])), "its own column")
+        #expect(!dragged("FIX-1", to: [], store), "a column without statuses")
+        #expect(!dragged("some other text", to: ["3"], store))
+        store.boards.startDrag("FIX-1")
+        #expect(!store.boards.drop(["FIX-2"], on: .column(["3"])), "a text that is not the dragged ticket")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(server.state.receivedBoardMoves.isEmpty)
+        #expect(columns(store) == [["FIX-1", "FIX-2"], ["FIX-3"], [], []])
+    }
+
+    @Test func aTicketDraggedOnAnotherBoardIsRefused() async throws {
+        let (server, store) = try await movable {
+            // The second board has the same ticket.
+            var views = $0.boardViews
+            views[1].columns = views[0].columns
+            $0.setBoardViews(views)
+        }
+        defer { server.stop() }
+        store.boards.startDrag("FIX-1")
+        await store.boards.select(2)
+        #expect(!store.boards.takes(.column(["3"])))
+        #expect(!store.boards.drop(["FIX-1"], on: .column(["3"])))
+        #expect(dragged("FIX-1", to: ["3"], store))
+        #expect(await waitUntil { server.state.receivedBoardMoves == [move("FIX-1", ["3"], board: 2)] })
+    }
+
+    @Test func theOwnerChoosesTheStatus() async throws {
+        let (server, store) = try await movable { $0.answerBoardMoves(choose: Self.choices) }
+        defer { server.stop() }
+        #expect(dragged("FIX-1", to: Self.done, store))
+        #expect(await waitUntil { store.boards.question != nil })
+        let question = try #require(store.boards.question)
+        #expect(question.title == "Move FIX-1 to:")
+        #expect(question.choose.map(\.name) == ["Released", "Dropped"])
+        #expect(columns(store)[2] == ["FIX-1"] && store.boards.isMoving("FIX-1"))
+        store.boards.answer(question, with: question.choose[1])
+        #expect(store.boards.question == nil)
+        // A second press on the closing sheet.
+        store.boards.answer(question, with: question.choose[0])
+        #expect(await waitUntil { !store.boards.isMoving("FIX-1") })
+        #expect(server.state.receivedBoardMoves == [move("FIX-1", Self.done), move("FIX-1", ["6"])])
+        #expect(columns(store)[2] == ["FIX-1"])
+    }
+
+    @Test func cancelPutsTheTicketBackAndTheNextQuestionFollows() async throws {
+        let (server, store) = try await movable { $0.answerBoardMoves(choose: Self.choices) }
+        defer { server.stop() }
+        #expect(dragged("FIX-1", to: Self.done, store))
+        #expect(await waitUntil { store.boards.question?.title == "Move FIX-1 to:" })
+        #expect(dragged("FIX-2", to: Self.done, store))
+        #expect(await waitUntil { server.state.receivedBoardMoves.count == 2 })
+        store.boards.answer(try #require(store.boards.question), with: nil)
+        #expect(await waitUntil { store.boards.question?.title == "Move FIX-2 to:" })
+        #expect(columns(store) == [["FIX-1"], ["FIX-3"], ["FIX-2"], []])
+        store.boards.answer(try #require(store.boards.question), with: nil)
+        #expect(columns(store) == [["FIX-1", "FIX-2"], ["FIX-3"], [], []])
+        #expect(store.boards.busy.isEmpty)
+        #expect(server.state.receivedBoardMoves.count == 2)
+    }
+
+    @Test func aRefusedMovePutsTheTicketBackWithTheSentence() async throws {
+        let (server, store) = try await movable { $0.answerBoardMoves(refusal: "FIX-1 cannot go from To Do to Done.") }
+        defer { server.stop() }
+        #expect(dragged("FIX-1", to: Self.done, store))
+        #expect(await waitUntil { store.toast != nil })
+        #expect(store.toast?.message == "FIX-1 cannot go from To Do to Done.")
+        #expect(store.toast?.isError == true)
+        #expect(columns(store) == [["FIX-1", "FIX-2"], ["FIX-3"], [], []])
+        #expect(store.boards.busy.isEmpty)
+    }
+
+    @Test func aLostConnectionPutsTheTicketBack() async throws {
+        let (server, store) = try await movable()
+        server.delays["boards.move"] = .seconds(20)
+        #expect(dragged("FIX-1", to: ["3"], store))
+        #expect(await waitUntil { sent(server, "boards.move") == 1 })
+        server.stop()
+        #expect(await waitUntil { !store.boards.isMoving("FIX-1") })
+        #expect(columns(store) == [["FIX-1", "FIX-2"], ["FIX-3"], [], []])
+        #expect(store.toast?.isError == true)
+    }
+
+    @Test func aMoveMayTakeLongerThanOtherCalls() async throws {
+        let (server, store) = try await movable()
+        defer { server.stop() }
+        server.delays["boards.move"] = fastPolicy.requestTimeout + .milliseconds(500)
+        #expect(dragged("FIX-1", to: ["3"], store))
+        #expect(await waitUntil(timeout: fastPolicy.requestTimeout + .seconds(5)) { !store.boards.isMoving("FIX-1") })
+        #expect(store.toast == nil)
+        #expect(columns(store)[1].contains("FIX-1"))
+    }
+
+    @Test func anUpdateMeanwhileNeitherMovesItBackNorShowsItTwice() async throws {
+        let (server, store) = try await movable()
+        defer { server.stop() }
+        server.delays["boards.move"] = .milliseconds(600)
+        #expect(dragged("FIX-1", to: ["3"], store))
+        // Still in its old column for Core.
+        await store.boards.load()
+        #expect(columns(store) == [["FIX-2"], ["FIX-1", "FIX-3"], [], []])
+        // Core shows it in the new one before it answers.
+        var views = server.state.boardViews
+        let ticket = views[0].columns[0].tickets.removeFirst()
+        views[0].columns[1].tickets.append(ticket)
+        server.state.setBoardViews(views)
+        await store.boards.load()
+        #expect(store.boards.isMoving("FIX-1"))
+        #expect(columns(store) == [["FIX-2"], ["FIX-3", "FIX-1"], [], []])
+        #expect(await waitUntil { !store.boards.isMoving("FIX-1") })
+        #expect(columns(store) == [["FIX-2"], ["FIX-3", "FIX-1"], [], []])
+    }
+
+    @Test func aMovedTicketStaysWhenTheListAfterItIsNotAnswered() async throws {
+        let (server, store) = try await movable()
+        defer { server.stop() }
+        server.override = { method, _ in method == "boards.list" ? .failure(RPCFailure(-32603, "no answer")) : nil }
+        #expect(dragged("FIX-1", to: ["3"], store))
+        #expect(await waitUntil { !store.boards.isMoving("FIX-1") && !store.boards.problems.isEmpty })
+        #expect(columns(store)[0] == ["FIX-2"])
+        #expect(columns(store)[1].contains("FIX-1"))
+    }
+
+    @Test func twoTicketsMoveAtOnceAndTheFilterStays() async throws {
+        let (server, store) = try await movable()
+        defer { server.stop() }
+        server.delays["boards.move"] = .milliseconds(300)
+        store.boards.chooseAssignee(.person(id: "account-bo", name: "Bo Example"))
+        #expect(dragged("FIX-1", to: ["3"], store))
+        #expect(store.boards.move("FIX-2", to: Self.done))
+        #expect(columns(store) == [[], ["FIX-1"], [], []])
+        #expect(store.boards.shownNote == "Showing 1 of 3 tickets")
+        store.boards.chooseAssignee(.everyone)
+        #expect(columns(store) == [[], ["FIX-1", "FIX-3"], ["FIX-2"], []])
+        #expect(await waitUntil { store.boards.busy.isEmpty })
+        #expect(server.state.receivedBoardMoves.count == 2)
+        #expect(columns(store).map { $0.sorted() } == [[], ["FIX-1", "FIX-3"], ["FIX-2"], []])
+    }
+
+    @Test func theMenuHasTheOtherColumnsThatTakeATicket() async throws {
+        let (server, store) = try await movable()
+        defer { server.stop() }
+        let all = try #require(store.boards.current?.columns)
+        #expect(store.boards.moveTargets(from: all[0]).map(\.name) == ["In Progress", "Done"])
+        #expect(store.boards.moveTargets(from: all[1]).map(\.name) == ["To Do", "Done"])
+        #expect(store.boards.move("FIX-3", to: ["1"]))
+        #expect(await waitUntil { server.state.receivedBoardMoves == [move("FIX-3", ["1"])] })
+    }
+
+    @Test func withoutTheCapabilityNothingMovesAndATicketIsStillSent() async throws {
+        let (server, store) = try await movable(moves: false)
+        defer { server.stop() }
+        #expect(!store.boards.movesSupported)
+        #expect(store.boards.moveTargets(from: try #require(store.boards.current?.columns[0])).isEmpty)
+        #expect(!dragged("FIX-1", to: ["3"], store))
+        #expect(!store.boards.move("FIX-1", to: ["3"]))
+        store.boards.startDrag("FIX-1")
+        #expect(!store.boards.takes(.column(["3"])))
+        #expect(store.boards.takes(.send))
+        #expect(store.boards.drop(["FIX-1"], on: .send))
+        #expect(await waitUntil { store.boards.sends.map(\.key) == ["FIX-1"] })
+        // On its way to an agent: no column takes it.
+        #expect(!store.boards.move("FIX-1", to: ["3"]))
+        #expect(sent(server, "boards.move") == 0)
+    }
+
+    @Test func aTicketOnItsWayToAnAgentIsNotMoved() async throws {
+        let (server, store) = try await movable()
+        defer { server.stop() }
+        store.boards.startDrag("FIX-1")
+        #expect(store.boards.takes(.send))
+        #expect(store.boards.drop(["FIX-1"], on: .send))
+        #expect(!dragged("FIX-1", to: ["3"], store))
+        #expect(await waitUntil { store.boards.sends.map(\.key) == ["FIX-1"] && store.boards.busy.isEmpty })
+        #expect(!dragged("FIX-1", to: ["3"], store))
+        #expect(sent(server, "boards.move") == 0)
     }
 
     @Test func aBoardOfAnOlderCoreStillDecodes() throws {

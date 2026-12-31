@@ -8,11 +8,41 @@ public struct FakeBoards: Sendable {
     var views: [BoardView] = []
     /// What the next `boards.send` answers; nil is a send that runs.
     var answer: BoardSend?
+    /// false: a Core without `board_moves`.
+    var moves = true
+    /// Asked when a move names more than one status; empty is a move that is made.
+    var choose: [BoardStatus] = []
+    /// Why the next moves are refused.
+    var refusal: String?
+    var received: [ReceivedMove] = []
+
+    /// One `boards.move` as it came. Slow ones: `FakeCoreServer.delays`.
+    public struct ReceivedMove: Sendable, Equatable {
+        public var board: UInt64, key: String, to: [String]
+        public init(board: UInt64, key: String, to: [String]) { self.board = board; self.key = key; self.to = to }
+    }
 
     private static func ticket(_ key: String, _ title: String, _ status: String,
                                assignee: String? = "Bo Example", assigneeId: String? = "account-bo") -> BoardTicket {
         BoardTicket(key: key, title: title, url: "https://example.com/browse/\(key)", status: status, typeLabel: "Task",
                     priority: "Medium", assignee: assignee, assigneeId: assigneeId)
+    }
+
+    mutating func move(_ move: ReceivedMove) throws -> TicketMoved {
+        received.append(move)
+        if let refusal { throw RPCFailure(CoreError.conflictCode, refusal) }
+        if move.to.count > 1, !choose.isEmpty { return TicketMoved(moved: false, choose: choose) }
+        guard let i = views.firstIndex(where: { $0.id == move.board }),
+              let from = views[i].columns.firstIndex(where: { $0.tickets.contains { $0.key == move.key } }),
+              let to = views[i].columns.firstIndex(where: { Set(move.to).isSubset(of: $0.statusIds) }) else {
+            throw RPCFailure(CoreError.notFoundCode, "column of this board not found")
+        }
+        guard from != to else { return TicketMoved(moved: true) }
+        var ticket = views[i].columns[from].tickets.first { $0.key == move.key }!
+        ticket.status = views[i].columns[to].name
+        views[i].columns[from].tickets.removeAll { $0.key == move.key }
+        views[i].columns[to].tickets.append(ticket)
+        return TicketMoved(moved: true)
     }
 
     static var sample: [BoardView] {
@@ -28,17 +58,24 @@ public struct FakeBoards: Sendable {
 
 extension FakeCoreState {
     /// Turns the boards on, with two boards chosen.
-    public func offerBoards() {
+    public func offerBoards(moves: Bool = true) {
         lock.withLock {
             boards.offered = true
+            boards.moves = moves
             boards.views = FakeBoards.sample
             settings.jiraBoards = FakeBoards.sample.map { JiraBoardChoice(id: $0.id, name: $0.name) }
         }
     }
 
+    public var boardViews: [BoardView] { lock.withLock { boards.views } }
     public func setBoardViews(_ views: [BoardView]) { lock.withLock { boards.views = views } }
     public func setBoardChoices(_ choices: [JiraBoardChoice]) { lock.withLock { settings.jiraBoards = choices } }
     public func answerBoardSend(with send: BoardSend) { lock.withLock { boards.answer = send } }
+
+    public func answerBoardMoves(choose: [BoardStatus] = [], refusal: String? = nil) {
+        lock.withLock { boards.choose = choose; boards.refusal = refusal }
+    }
+    public var receivedBoardMoves: [FakeBoards.ReceivedMove] { lock.withLock { boards.received } }
 
     public func putBoardSend(_ send: BoardSend, board: UInt64) {
         lock.withLock {
@@ -71,6 +108,14 @@ extension FakeCoreState {
             // A started one that was there already is answered, not kept.
             if send.state != .started { putBoardSend(send, board: number("board_id")) }
             return try JSONValue(encoding: send)
+        case "boards.move":
+            guard lock.withLock({ boards.moves }) else { throw RPCFailure(-32601, "method not found: \(method)") }
+            var to: [String] = []
+            if case .array(let ids)? = params["to"] { to = ids.compactMap(\.stringValue) }
+            let board = number("board_id")
+            let answer = try lock.withLock { try boards.move(FakeBoards.ReceivedMove(board: board, key: key, to: to)) }
+            if answer.moved { emit?(.boardsChanged(id: board)) }
+            return try JSONValue(encoding: answer)
         case "boards.remove":
             let board = number("board_id")
             lock.withLock {
