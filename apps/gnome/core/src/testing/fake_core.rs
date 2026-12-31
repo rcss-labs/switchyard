@@ -631,7 +631,7 @@ fn serve_connection(
                 for mut run in live.iter().filter_map(|r| r.try_clone().ok()) {
                     let _ = write_line(
                         &mut run,
-                        json!({"jsonrpc": "2.0", "method": "stop", "params": {}}),
+                        json!({"jsonrpc": "2.0", "method": "stop", "params": {}}).to_string(),
                     );
                 }
                 let end = std::time::Instant::now() + RUN_STOP_WAIT;
