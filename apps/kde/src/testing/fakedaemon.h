@@ -260,10 +260,16 @@ public:
     /// Puts the send of this ticket in the board's column, or takes it out with an empty object; pushes boards_changed.
     void setSend(quint64 board, const QString &key, const QJsonObject &send);
     QList<QJsonObject> boardViews;                             // BoardView, in the order chosen
-    QList<QPair<QString, QJsonObject>> boardCalls;             // boards.send, retry, remove and refresh, as asked
+    QList<QPair<QString, QJsonObject>> boardCalls;             // boards.send, retry, remove, move and refresh, as asked
     bool boardSendDeferred = false;                            // holds the answer of boards.send until released
     QString boardSendAgent;                                    // boards.send answers at once that this agent has it
     int boardCount(const QString &method) const;
+    // boards.move, offered with the capability `board_moves`, which seedBoards leaves out.
+    bool boardMoveDeferred = false;                            // holds the answer until released
+    QString boardMoveProblem;                                  // refuses with this sentence
+    QJsonArray boardMoveChoose;                                // asks once which of these statuses is meant
+    /// Puts the ticket into the column of this status, as a move in Jira would.
+    void moveTicket(quint64 board, const QString &key, const QString &status);
 
     // calendar.* and hold.* (fakecalendar.cpp, docs/api.md "Calendar and held notifications"), answered from the
     // fixtures of crates/proto. `seedCalendar` adds the capabilities. Nothing here goes to Google.

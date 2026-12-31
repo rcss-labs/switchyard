@@ -40,6 +40,7 @@
 #include "app/singleinstance.h"
 #include "privatebus.h"
 #include "app/terminalslot.h"
+#include "app/viewstate.h"
 #include "app/themeapplier.h"
 #include "client/links.h"
 #include "testing/fakedaemon.h"
@@ -603,6 +604,94 @@ static void drag(Harness &s, const QString &from, const QString &onto)
     QTest::mouseRelease(view, Qt::LeftButton, {}, end);
     s.settle();
 }
+
+static QVariantList assigneeEntries(Harness &s)
+{
+    auto *box = s.itemNamed("boardAssignee");
+    if (!box) return {};
+    QVariant model = box->property("model");
+    if (model.userType() == qMetaTypeId<QJSValue>()) model = model.value<QJSValue>().toVariant();
+    return model.toList();
+}
+
+static QStringList assigneeNames(Harness &s)
+{
+    QStringList out;
+    for (const QVariant &entry : assigneeEntries(s)) out << entry.toMap().value("name").toString();
+    return out;
+}
+
+/// Chooses the nth entry of this name, as the drop-down does when it is picked.
+static void pickAssignee(Harness &s, const QString &name, int nth = 0)
+{
+    auto *box = s.itemNamed("boardAssignee");
+    QVERIFY(box);
+    const QStringList names = assigneeNames(s);
+    int at = -1;
+    for (int i = 0; i <= nth; ++i) at = names.indexOf(name, at + 1);
+    QVERIFY2(at >= 0, qPrintable(name + " is not offered: " + names.join(", ")));
+    box->setProperty("currentIndex", at);
+    QMetaObject::invokeMethod(box, "activated", Q_ARG(int, at));
+    s.settle();
+}
+
+/// The keys of the cards of the board on screen, column by column.
+
+/// The keys of the cards in one column, from the top.
+static QStringList cardsIn(Harness &s, int column)
+{
+    QList<std::pair<double, QString>> cards;
+    if (auto *item = s.itemNamed(QString("boardColumn_%1").arg(column))) {
+        QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow());
+        for (auto *child : visualItems(item))
+            if (child->objectName().startsWith("boardCard_") && child->isVisible()) cards << std::make_pair(sceneRect(child).y(), child->objectName().mid(10));
+    }
+    std::sort(cards.begin(), cards.end());
+    QStringList out;
+    for (const auto &card : cards) out << card.second;
+    return out;
+}
+
+/// The keys of the cards of the board on screen, column by column.
+static QStringList boardCards(Harness &s)
+{
+    QStringList out;
+    for (int column = 1; s.itemNamed(QString("boardColumn_%1").arg(column)); ++column) out << cardsIn(s, column);
+    return out;
+}
+
+static QString assigneeShown(Harness &s) { return shown(s, "boardAssigneeShown") ? textOf(s, "boardAssigneeShown") : QString(); }
+
+/// Board 7 with these tickets in one column: {key, assignee name, account id}; an empty one is left out.
+static void seedAssigned(Harness &s, const QList<std::array<QString, 3>> &tickets)
+{
+    s.daemon.seedBoards();
+    QJsonArray all;
+    for (const auto &[key, name, account] : tickets) {
+        QJsonObject t{{"key", key}, {"title", "Ticket " + key}, {"url", "https://example.com/" + key}, {"status", "To Do"}, {"type_label", "Task"}};
+        if (!name.isEmpty()) t.insert("assignee", name);
+        if (!account.isEmpty()) t.insert("assignee_id", account);
+        all << t;
+    }
+    s.daemon.boardViews[0].insert("columns", QJsonArray{QJsonObject{{"name", "To Do"}, {"status_ids", QJsonArray{"1"}}, {"tickets", all}}});
+}
+
+/// The keys of the cards in one column.
+
+static void openMovableBoards(Harness &s)
+{
+    s.daemon.capabilities << "jira_boards" << "board_moves";
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+}
+
+static QString boardProblem(Harness &s)
+{
+    auto *bar = s.itemNamed("boardsProblem");
+    return bar && bar->isVisible() ? bar->property("text").toString().remove(QChar(0x2060)) : QString();
+}
+
+static QJsonObject moveOf(const QString &key, const QJsonArray &to) { return {{"board_id", 7}, {"key", key}, {"to", to}}; }
 
 class TstQml : public QObject {
     Q_OBJECT
@@ -11730,6 +11819,7 @@ void sendToAgentStaysInSightAndADragOnAWideBoardDragsTheCard()
                                {"tickets", QJsonArray{QJsonObject{{"key", QString("FIX-%1").arg(i)}, {"title", "Ticket"},
                                                                   {"url", "https://example.com/FIX"}, {"status", "x"}, {"type_label", "Task"}}}}};
     s.daemon.boardViews[0].insert("columns", columns);
+    s.daemon.capabilities << "jira_boards" << "board_moves"; // the columns behind must not take that drop
     openBoards(s, false);
     QTRY_VERIFY(shown(s, "boardCard_FIX-3"));
     auto *sideways = s.itemNamed("boardsSideways");
@@ -11748,6 +11838,332 @@ void sendToAgentStaysInSightAndADragOnAWideBoardDragsTheCard()
     QVERIFY(window.contains(sceneRect(s.itemNamed("boardColumn_send"))));
     drag(s, "boardCard_FIX-8", "boardColumn_send");
     QTRY_COMPARE(s.daemon.boardCount("boards.send"), 2);
+    QCOMPARE(s.daemon.boardCount("boards.move"), 0);
+}
+
+void theAssigneeFilterShowsOnePersonsTicketsAndCountsThem()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    auto *box = s.itemNamed("boardAssignee");
+    QVERIFY(box && box->isVisible() && box->activeFocusOnTab());
+    QCOMPARE(assigneeNames(s), (QStringList{"Everyone", "Assigned to me", "Unassigned", "Ada Example", "Bo Example"}));
+    QCOMPARE(spokenName(box), QString("Assignee: Everyone"));
+    QCOMPARE(assigneeShown(s), QString());
+    pickAssignee(s, "Bo Example");
+    QTRY_COMPARE(boardCards(s), (QStringList{"FIX-1", "FIX-3"}));
+    QCOMPARE(assigneeShown(s), QString("Showing 2 of 4 tickets"));
+    QCOMPARE(box->property("displayText").toString(), QString("Bo Example"));
+    QCOMPARE(spokenName(box), QString("Assignee: Bo Example"));
+    s.shot(schemeName() + "-jira-boards-assignee");
+    pickAssignee(s, "Unassigned");
+    QTRY_COMPARE(boardCards(s), QStringList{"FIX-4"});
+    pickAssignee(s, "Assigned to me");
+    QTRY_COMPARE(boardCards(s), QStringList{"FIX-2"});
+    QCOMPARE(assigneeShown(s), QString("Showing 1 of 4 tickets"));
+    // "Send to Agent" keeps what is on its way, whoever has it; the columns count without it.
+    s.daemon.setSend(7, "FIX-1", {{"key", "FIX-1"}, {"title", "Fix"}, {"step", "move"}, {"state", "running"}});
+    QTRY_VERIFY(shown(s, "boardSend_FIX-1"));
+    QCOMPARE(assigneeShown(s), QString("Showing 1 of 3 tickets"));
+    // A drag on a filtered board sends as ever.
+    s.daemon.boardSendDeferred = true;
+    drag(s, "boardCard_FIX-2", "boardColumn_send");
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 1);
+    QCOMPARE(s.daemon.boardCalls.last().second, (QJsonObject{{"board_id", 7}, {"key", "FIX-2"}}));
+    QTRY_COMPARE(assigneeShown(s), QString("Showing 0 of 2 tickets"));
+    pickAssignee(s, "Everyone");
+    QTRY_COMPARE(boardCards(s), (QStringList{"FIX-3", "FIX-4"}));
+    QCOMPARE(assigneeShown(s), QString());
+}
+
+void twoPeopleWithOneNameAreToldApartAndNamesArePlainText()
+{
+    Harness s(true, false);
+    const QString sam = "Sam <b>R&D</b> Example";
+    seedAssigned(s, {{"FIX-1", sam, "acc-1"}, {"FIX-2", sam, "acc-2"}, {"FIX-3", "bo example", ""}, {"FIX-4", "Cy Example", "acc-3"},
+                     {"FIX-5", sam, "acc-1"}});
+    openBoards(s, false);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    // By name, whatever the case; a name without an account id is its own person.
+    QCOMPARE(assigneeNames(s), (QStringList{"Everyone", "Assigned to me", "Unassigned", "bo example", "Cy Example", sam, sam}));
+    pickAssignee(s, sam, 1);
+    QTRY_COMPARE(boardCards(s), QStringList{"FIX-2"});
+    pickAssignee(s, sam, 0);
+    QTRY_COMPARE(boardCards(s), (QStringList{"FIX-1", "FIX-5"}));
+    // Shown as it is written.
+    bool plain = false;
+    for (auto *item : visualItems(s.itemNamed("boardAssignee")))
+        if (item->property("text").toString() == sam) plain = item->property("textFormat").toInt() == Qt::PlainText;
+    QVERIFY(plain);
+    pickAssignee(s, "bo example");
+    QTRY_COMPARE(boardCards(s), QStringList{"FIX-3"});
+}
+
+void assignedToMeIsOfferedOnlyWithAnAccountAndComesBackWithIt()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    pickAssignee(s, "Assigned to me");
+    QTRY_COMPARE(boardCards(s), QStringList{"FIX-2"});
+    s.daemon.boardViews[0].remove("me");
+    s.daemon.boardsChanged(7);
+    QTRY_COMPARE(boardCards(s).size(), 4);
+    QVERIFY(!assigneeNames(s).contains("Assigned to me"));
+    QCOMPARE(s.itemNamed("boardAssignee")->property("displayText").toString(), QString("Everyone"));
+    QCOMPARE(assigneeShown(s), QString());
+    s.daemon.boardViews[0].insert("me", "acc-ada");
+    s.daemon.boardsChanged(7);
+    QTRY_COMPARE(boardCards(s), QStringList{"FIX-2"});
+    QCOMPARE(s.itemNamed("boardAssignee")->property("displayText").toString(), QString("Assigned to me"));
+}
+
+void theAssigneeChoiceIsKeptForEachBoardAcrossARestart()
+{
+    QTemporaryDir dir;
+    const QString file = dir.filePath("view.ini");
+    {
+        ViewState state(file);
+        Harness s(true, false);
+        s.controller.setViewState(&state);
+        openBoards(s);
+        QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+        pickAssignee(s, "Bo Example");
+        s.controller.boards()->choose(1);
+        QTRY_VERIFY(shown(s, "boardCard_WEB-1"));
+        QCOMPARE(s.itemNamed("boardAssignee")->property("displayText").toString(), QString("Everyone"));
+        QCOMPARE(assigneeNames(s), (QStringList{"Everyone", "Unassigned", "Bo Example"}));
+        pickAssignee(s, "Unassigned");
+        QCOMPARE(assigneeShown(s), QString("Showing 0 of 1 tickets"));
+        s.controller.boards()->choose(0);
+        QTRY_COMPARE(boardCards(s), (QStringList{"FIX-1", "FIX-3"}));
+        QCOMPARE(s.itemNamed("boardAssignee")->property("displayText").toString(), QString("Bo Example"));
+        state.sync();
+    }
+    // After a restart, with no ticket of the chosen person left on the board: still chosen, still listed by name.
+    ViewState state(file);
+    Harness s(true, false);
+    s.controller.setViewState(&state);
+    seedAssigned(s, {{"FIX-9", "Ada Example", "acc-ada"}});
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.controller.setSection("boards");
+    QTRY_COMPARE(assigneeShown(s), QString("Showing 0 of 1 tickets"));
+    QCOMPARE(boardCards(s), QStringList());
+    QCOMPARE(s.itemNamed("boardAssignee")->property("displayText").toString(), QString("Bo Example"));
+    QCOMPARE(assigneeNames(s), (QStringList{"Everyone", "Assigned to me", "Unassigned", "Ada Example", "Bo Example"}));
+    s.controller.boards()->choose(1);
+    QTRY_COMPARE(s.itemNamed("boardAssignee")->property("displayText").toString(), QString("Unassigned"));
+}
+
+void aReadingLeavesTheOpenAssigneeMenuAsItWas()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    auto *box = s.itemNamed("boardAssignee");
+    QVERIFY(box);
+    box->forceActiveFocus(Qt::TabFocusReason);
+    press(s, Qt::Key_Space);
+    auto *popup = box->property("popup").value<QObject *>();
+    QTRY_VERIFY(popup->property("opened").toBool());
+    // Down to "Ada Example".
+    for (int i = 0; i < 3; ++i) press(s, Qt::Key_Down);
+    // A reading brings someone who sorts before her.
+    QJsonObject view = s.daemon.boardViews[0];
+    QJsonArray columns = view.value("columns").toArray();
+    QJsonObject first = columns[0].toObject();
+    QJsonArray tickets = first.value("tickets").toArray();
+    tickets << QJsonObject{{"key", "FIX-5"}, {"title", "New"}, {"url", "https://example.com/FIX-5"}, {"status", "To Do"},
+                           {"type_label", "Task"}, {"assignee", "Abe Example"}, {"assignee_id", "acc-abe"}};
+    first.insert("tickets", tickets);
+    columns[0] = first;
+    view.insert("columns", columns);
+    s.daemon.boardViews[0] = view;
+    s.daemon.boardsChanged(7);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-5"));
+    QVERIFY(popup->property("opened").toBool());
+    press(s, Qt::Key_Return);
+    QTRY_COMPARE(boardCards(s), QStringList{"FIX-2"});
+    QCOMPARE(box->property("displayText").toString(), QString("Ada Example"));
+    QVERIFY(assigneeNames(s).contains("Abe Example"));
+}
+
+void aTicketDroppedOnAnotherColumnIsMovedThere()
+{
+    Harness s(true, false);
+    openMovableBoards(s);
+    s.daemon.boardMoveDeferred = true;
+    drag(s, "boardCard_FIX-1", "boardColumn_1");
+    QCOMPARE(s.daemon.boardCount("boards.move"), 0);
+    drag(s, "boardCard_FIX-1", "boardColumn_2");
+    QTRY_COMPARE(s.daemon.boardCount("boards.move"), 1);
+    QCOMPARE(s.daemon.boardCalls.last().second, moveOf("FIX-1", {"3"}));
+    // In the new column at once, marked, and not to be taken again while the answer is on its way.
+    QTRY_COMPARE(cardsIn(s, 2), (QStringList{"FIX-3", "FIX-1"}));
+    QCOMPARE(cardsIn(s, 1), QStringList{"FIX-2"});
+    QVERIFY(shown(s, "boardMoving_FIX-1"));
+    QVERIFY(spokenName(s.itemNamed("boardCard_FIX-1")).contains("moving"));
+    drag(s, "boardCard_FIX-1", "boardColumn_3");
+    drag(s, "boardCard_FIX-1", "boardColumn_send");
+    QCOMPARE(s.daemon.boardCount("boards.move"), 1);
+    QCOMPARE(s.daemon.boardCount("boards.send"), 0);
+    // Another ticket meanwhile, and a reading that still has both in their old places.
+    drag(s, "boardCard_FIX-2", "boardColumn_3");
+    QTRY_COMPARE(s.daemon.boardCount("boards.move"), 2);
+    s.daemon.boardsChanged(7);
+    s.settle();
+    QCOMPARE(cardsIn(s, 2), (QStringList{"FIX-3", "FIX-1"}));
+    QCOMPARE(cardsIn(s, 3), (QStringList{"FIX-4", "FIX-2"}));
+    QCOMPARE(cardsIn(s, 1), QStringList());
+    s.daemon.moveTicket(7, "FIX-1", "3");
+    s.server.release("boards.move", FakeReply::ok(QJsonObject{{"moved", true}, {"choose", QJsonArray()}}));
+    s.daemon.moveTicket(7, "FIX-2", "5");
+    s.server.release("boards.move", FakeReply::ok(QJsonObject{{"moved", true}, {"choose", QJsonArray()}}));
+    QTRY_VERIFY(!shown(s, "boardMoving_FIX-1") && !shown(s, "boardMoving_FIX-2"));
+    QCOMPARE(cardsIn(s, 2), (QStringList{"FIX-3", "FIX-1"}));
+    QCOMPARE(cardsIn(s, 3), (QStringList{"FIX-4", "FIX-2"}));
+    // "Send to Agent" takes a drop as before.
+    drag(s, "boardCard_FIX-1", "boardColumn_send");
+    QTRY_COMPARE(s.daemon.boardCount("boards.send"), 1);
+    QCOMPARE(s.daemon.boardCount("boards.move"), 2);
+}
+
+void theColumnUnderADraggedTicketIsMarkedWhereItWouldMove()
+{
+    Harness s(true, false);
+    openMovableBoards(s);
+    // A column without a status takes nothing.
+    QJsonArray columns = s.daemon.boardViews[0].value("columns").toArray();
+    QJsonObject done = columns[2].toObject();
+    done.insert("status_ids", QJsonArray());
+    columns[2] = done;
+    s.daemon.boardViews[0].insert("columns", columns);
+    s.daemon.boardsChanged(7);
+    s.settle();
+    const QPoint start = s.itemNamed("boardCard_FIX-1")->mapToScene(QPointF(40, 12)).toPoint();
+    auto *view = s.window->quickWidget();
+    QPoint at = start;
+    const auto over = [&](const QString &column) {
+        const QPoint end = sceneRect(s.itemNamed(column)).center();
+        for (int i = 1; i <= 8; ++i) QTest::mouseMove(view, at + (end - at) * i / 8);
+        at = end;
+        s.settle();
+    };
+    QTest::mousePress(view, Qt::LeftButton, {}, start);
+    over("boardColumn_2");
+    QVERIFY(shown(s, "boardDrop_2"));
+    over("boardColumn_1");
+    QVERIFY(!shown(s, "boardDrop_1") && !shown(s, "boardDrop_2"));
+    over("boardColumn_3");
+    QVERIFY(!shown(s, "boardDrop_3"));
+    QTest::mouseRelease(view, Qt::LeftButton, {}, at);
+    s.settle();
+    QCOMPARE(s.daemon.boardCount("boards.move"), 0);
+    QCOMPARE(cardsIn(s, 1), (QStringList{"FIX-1", "FIX-2"}));
+}
+
+void aRefusedOrLostMovePutsTheTicketBack()
+{
+    Harness s(true, false);
+    openMovableBoards(s);
+    s.daemon.boardMoveProblem = "The workflow has no move from To Do to Done";
+    drag(s, "boardCard_FIX-1", "boardColumn_3");
+    QTRY_VERIFY2(boardProblem(s).contains("FIX-1: The workflow has no move from To Do to Done"), qPrintable(boardProblem(s)));
+    QCOMPARE(cardsIn(s, 1), (QStringList{"FIX-1", "FIX-2"}));
+    QCOMPARE(cardsIn(s, 3), QStringList{"FIX-4"});
+    QVERIFY(!shown(s, "boardMoving_FIX-1"));
+    // The connection goes while the answer is on its way.
+    s.daemon.boardMoveDeferred = true;
+    drag(s, "boardCard_FIX-2", "boardColumn_3");
+    QTRY_COMPARE(s.daemon.boardCount("boards.move"), 2);
+    s.server.dropClients();
+    QTRY_COMPARE(cardsIn(s, 1), (QStringList{"FIX-1", "FIX-2"}));
+    QVERIFY(!shown(s, "boardMoving_FIX-2"));
+}
+
+void aMoveWithSeveralStatusesAsksWhichOneAndCancelPutsTheTicketBack()
+{
+    Harness s(true, false);
+    openMovableBoards(s);
+    QJsonArray columns = s.daemon.boardViews[0].value("columns").toArray();
+    QJsonObject progress = columns[1].toObject();
+    progress.insert("status_ids", QJsonArray{"3", "4"});
+    columns[1] = progress;
+    s.daemon.boardViews[0].insert("columns", columns);
+    s.daemon.boardsChanged(7);
+    s.settle();
+    const QJsonArray choose{QJsonObject{{"id", "3"}, {"name", "In Progress"}}, QJsonObject{{"id", "4"}, {"name", "In <b>R&D</b>"}}};
+    s.daemon.boardMoveChoose = choose;
+    drag(s, "boardCard_FIX-1", "boardColumn_2");
+    QTRY_VERIFY(shown(s, "boardMoveChoice_4"));
+    QCOMPARE(s.daemon.boardCalls.last().second, moveOf("FIX-1", {"3", "4"}));
+    QCOMPARE(::textOf(s, "boardMoveQuestion"), QString("Move FIX-1 to:"));
+    s.shot(schemeName() + "-jira-boards-move-choose");
+    click(s, "boardMoveChoice_4");
+    QTRY_COMPARE(s.daemon.boardCount("boards.move"), 2);
+    QCOMPARE(s.daemon.boardCalls.last().second, moveOf("FIX-1", {"4"}));
+    QTRY_VERIFY(!shown(s, "boardMoveChoice_4"));
+    QTRY_COMPARE(cardsIn(s, 2), (QStringList{"FIX-3", "FIX-1"}));
+    QVERIFY(!shown(s, "boardMoving_FIX-1"));
+    // Cancel, and Escape as well.
+    for (const bool escape : {false, true}) {
+        s.daemon.boardMoveChoose = choose;
+        const int before = s.daemon.boardCount("boards.move");
+        drag(s, "boardCard_FIX-2", "boardColumn_2");
+        QTRY_VERIFY(shown(s, "boardMoveCancel"));
+        if (escape) press(s, Qt::Key_Escape);
+        else click(s, "boardMoveCancel");
+        QTRY_COMPARE(cardsIn(s, 1), QStringList{"FIX-2"});
+        QTRY_VERIFY(!shown(s, "boardMoveCancel"));
+        QVERIFY(!shown(s, "boardMoving_FIX-2"));
+        QCOMPARE(s.daemon.boardCount("boards.move"), before + 1);
+        QCOMPARE(boardProblem(s), QString());
+    }
+}
+
+void theMenuOfATicketMovesItWithoutAMouseDrag()
+{
+    Harness s(true, false);
+    openMovableBoards(s);
+    s.itemNamed("boardCard_FIX-1")->forceActiveFocus(Qt::TabFocusReason);
+    press(s, Qt::Key_F10, Qt::ShiftModifier);
+    QTRY_VERIFY(shown(s, "boardMenuSend"));
+    press(s, Qt::Key_Down);
+    press(s, Qt::Key_Down);
+    press(s, Qt::Key_Right);
+    QTRY_VERIFY(shown(s, "boardMoveTo_3"));
+    // The other columns only.
+    QVERIFY(shown(s, "boardMoveTo_2") && !shown(s, "boardMoveTo_1"));
+    s.shot(schemeName() + "-jira-boards-move-menu");
+    press(s, Qt::Key_Down);
+    press(s, Qt::Key_Space);
+    QTRY_COMPARE(s.daemon.boardCount("boards.move"), 1);
+    QCOMPARE(s.daemon.boardCalls.last().second, moveOf("FIX-1", {"5"}));
+    QTRY_COMPARE(cardsIn(s, 3), (QStringList{"FIX-4", "FIX-1"}));
+}
+
+void withoutBoardMovesNoColumnTakesADropAndTheMenuHasNoMoveTo()
+{
+    Harness s(true, false);
+    openBoards(s);
+    QTRY_VERIFY(shown(s, "boardCard_FIX-1"));
+    drag(s, "boardCard_FIX-1", "boardColumn_2");
+    QCOMPARE(s.daemon.boardCount("boards.move"), 0);
+    QCOMPARE(cardsIn(s, 1), (QStringList{"FIX-1", "FIX-2"}));
+    s.itemNamed("boardCard_FIX-1")->forceActiveFocus(Qt::TabFocusReason);
+    press(s, Qt::Key_F10, Qt::ShiftModifier);
+    QTRY_VERIFY(shown(s, "boardMenuSend"));
+    press(s, Qt::Key_Down);
+    press(s, Qt::Key_Down);
+    press(s, Qt::Key_Right);
+    QVERIFY(!shown(s, "boardMoveTo_2"));
+    auto *menu = s.itemNamed("boardMenuSend")->parentItem();
+    int entries = 0;
+    for (auto *item : menu->childItems()) entries += item->isVisible() && item->inherits("QQuickMenuItem");
+    QCOMPARE(entries, 2);
 }
 
 void aCancelledDragOfATicketSendsNothing()

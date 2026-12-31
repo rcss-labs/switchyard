@@ -4,7 +4,8 @@ import QtQuick.Layouts
 import QtQuick.Templates as T
 import org.kde.kirigami as Kirigami
 
-/// Jira boards: the chosen boards as Jira has them, and in front of them "Send to Agent" (docs/api.md, "Jira boards").
+/// Jira boards: the chosen boards as Jira has them, their tickets to move between columns, and in front of them
+/// "Send to Agent" (docs/api.md, "Jira boards").
 /// All texts of tickets come from Jira: plain.
 Rectangle {
     id: page
@@ -14,6 +15,8 @@ Rectangle {
     readonly property var board: boards.board
     signal openAgent(string id)
     Accessible.name: "Jira boards"
+    /// In a small window the header has narrower choices, and leaves out the sprint and when the board was read.
+    readonly property bool roomy: width >= Look.size(900)
 
     function reveal(item) {
         const left = item.mapToItem(sideways.contentItem, 0, 0).x
@@ -21,16 +24,41 @@ Rectangle {
         else if (left + item.width > sideways.contentX + sideways.width) sideways.contentX = left + item.width - sideways.width
     }
     function openMenu(card) {
-        menu.ticketKey = card.ticketKey
-        menu.url = card.url
-        menu.popup(card, Look.l, Look.l)
+        ticketMenu.ticketKey = card.ticketKey
+        ticketMenu.url = card.url
+        ticketMenu.moving = !!card.row.moving
+        ticketMenu.targets = boards.moveTargets(card.ticketKey)
+        // "Move to" is there only while there is somewhere to go.
+        const has = ticketMenu.menuAt(1) === moveMenu
+        if (ticketMenu.targets.length > 0 && !has) ticketMenu.insertMenu(1, moveMenu)
+        else if (ticketMenu.targets.length === 0 && has) ticketMenu.takeMenu(1)
+        ticketMenu.popup(card, Look.l, Look.l)
     }
     QQC2.Menu {
-        id: menu
+        id: ticketMenu
         property string ticketKey
         property string url
-        QQC2.MenuItem { objectName: "boardMenuSend"; text: "Send to Agent"; onTriggered: page.boards.send(menu.ticketKey) }
-        QQC2.MenuItem { objectName: "boardMenuOpen"; text: "Open in Jira"; onTriggered: app.openWebLink(menu.url) }
+        property bool moving
+        property var targets: []
+        QQC2.MenuItem { objectName: "boardMenuSend"; text: "Send to Agent"; enabled: !ticketMenu.moving; onTriggered: page.boards.send(ticketMenu.ticketKey) }
+        QQC2.MenuItem { objectName: "boardMenuOpen"; text: "Open in Jira"; onTriggered: app.openWebLink(ticketMenu.url) }
+    }
+
+    QQC2.Menu {
+        id: moveMenu
+        title: "Move to"
+        Instantiator {
+            model: ticketMenu.targets
+            delegate: QQC2.MenuItem {
+                required property var modelData
+                objectName: "boardMoveTo_" + (modelData.column + 1)
+                text: app.plainText(modelData.name).replace(/&/g, "&&")
+                Accessible.name: "Move to " + modelData.name
+                onTriggered: page.boards.move(ticketMenu.ticketKey, modelData.column)
+            }
+            onObjectAdded: (index, item) => moveMenu.insertItem(index, item)
+            onObjectRemoved: (index, item) => moveMenu.removeItem(item)
+        }
     }
 
     component Card: T.ItemDelegate {
@@ -46,8 +74,9 @@ Rectangle {
         padding: Look.s
         hoverEnabled: true
         activeFocusOnTab: true
+        opacity: row.moving ? 0.55 : 1
         Accessible.role: Accessible.Button
-        Accessible.name: [key, row.title, row.type_label, row.priority, row.assignee, row.session_id ? "has an agent" : ""].filter(t => !!t).join(", ")
+        Accessible.name: [key, row.title, row.type_label, row.priority, row.assignee, row.session_id ? "has an agent" : "", row.moving ? "moving" : ""].filter(t => !!t).join(", ")
         onClicked: app.openWebLink(url)
         // Tab may reach a card that is scrolled away, in its column or beside the window.
         onActiveFocusChanged: if (activeFocus && ListView.view) { ListView.view.positionViewAtIndex(index, ListView.Contain); page.reveal(card) }
@@ -67,6 +96,7 @@ Rectangle {
         // Dragged onto "Send to Agent". The list must not take the drag for a scroll.
         DragHandler {
             id: drag
+            enabled: !card.row.moving
             target: null
             grabPermissions: PointerHandler.CanTakeOverFromAnything
             property bool taken: false
@@ -99,6 +129,14 @@ Rectangle {
             RowLayout {
                 spacing: Look.s
                 Words { text: card.key; small: true; quiet: true; Layout.fillWidth: true }
+                QQC2.BusyIndicator {
+                    objectName: "boardMoving_" + card.key
+                    visible: !!card.row.moving
+                    running: visible
+                    implicitWidth: Look.size(16)
+                    implicitHeight: Look.size(16)
+                    padding: 0
+                }
                 ActionButton {
                     objectName: "boardAgent_" + card.key
                     visible: !!card.row.session_id
@@ -203,15 +241,41 @@ Rectangle {
             Dropdown {
                 id: picker
                 objectName: "boardPicker"
-                implicitWidth: Look.size(220)
+                // Narrower in a small window, so that the header holds all it has.
+                Layout.preferredWidth: Look.size(page.roomy ? 220 : 170)
+                Layout.minimumWidth: Look.size(120)
                 model: page.boards.names
                 currentIndex: page.boards.index
                 Accessible.name: "Board"
                 onActivated: (index) => page.boards.choose(index)
                 onModelChanged: currentIndex = Qt.binding(() => page.boards.index)
             }
-            Words { objectName: "boardsSprint"; visible: text !== ""; text: page.board.sprint }
-            Words { objectName: "boardsRead"; visible: text !== ""; text: page.boards.readAgo; quiet: true }
+            Words { text: "Assignee"; quiet: true }
+            // The count stands under the control: beside it, it would take the room of the title.
+            ColumnLayout {
+                spacing: 2
+                Layout.preferredWidth: Look.size(page.roomy ? 180 : 150)
+                Layout.minimumWidth: Look.size(120)
+                Layout.maximumWidth: Look.size(180)
+                Dropdown {
+                    id: assignee
+                    objectName: "boardAssignee"
+                    // An open menu stays as it was offered, whatever a reading brings meanwhile.
+                    property var offered: []
+                    Binding on offered { when: !assignee.popup.visible; value: page.boards.assignees; restoreMode: Binding.RestoreNone }
+                    Layout.fillWidth: true
+                    model: offered
+                    textRole: "name"
+                    function follow() { currentIndex = Qt.binding(() => offered.findIndex(entry => entry.key === page.boards.assignee)) }
+                    Component.onCompleted: follow()
+                    onModelChanged: follow()
+                    onActivated: (index) => { page.boards.chooseAssignee(offered[index]); follow() }
+                    Accessible.name: "Assignee: " + displayText
+                }
+                Words { objectName: "boardAssigneeShown"; visible: text !== ""; text: page.boards.shownTickets; quiet: true; small: true; Layout.fillWidth: true }
+            }
+            Words { objectName: "boardsSprint"; visible: text !== "" && page.roomy; text: page.board.sprint }
+            Words { objectName: "boardsRead"; visible: text !== "" && page.roomy; text: page.boards.readAgo; quiet: true }
             ActionButton { objectName: "boardsRefresh"; text: "Refresh"; icon.name: "view-refresh"; onClicked: page.boards.refresh() }
         }
         Kirigami.InlineMessage {
@@ -261,7 +325,6 @@ Rectangle {
                     quiet: true
                     text: "Drop a ticket here"
                 }
-                // The only column that takes a drop.
                 DropArea {
                     id: drop
                     anchors.fill: parent
@@ -294,9 +357,67 @@ Rectangle {
                             title: modelData.name
                             model: modelData.rows
                             delegate: Card {}
+                            DropArea {
+                                id: moveDrop
+                                anchors.fill: parent
+                                enabled: page.boards.moves
+                                keys: ["switchyard-board-ticket"]
+                                // Not the ticket's own column, nor one without a status: those are not marked either.
+                                onEntered: (event) => {
+                                    event.accepted = page.boards.moveTargets(event.source.ticketKey).some(t => t.column === index)
+                                }
+                                onDropped: (event) => { page.boards.move(event.source.ticketKey, index); event.accept() }
+                                Rectangle {
+                                    objectName: "boardDrop_" + (index + 1)
+                                    anchors.fill: parent
+                                    radius: Look.cardRadius
+                                    visible: moveDrop.containsDrag
+                                    color: Qt.alpha(Look.focus, 0.25)
+                                }
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    SyDialog {
+        id: moveDialog
+        objectName: "boardMoveDialog"
+        title: "Move ticket"
+        preferredWidth: Look.size(420)
+        readonly property var question: page.boards.question
+        // Only over this page: an answer that comes while another is shown waits.
+        function follow() {
+            if (question.key && page.visible) open()
+            else close()
+        }
+        onQuestionChanged: Qt.callLater(follow)
+        Connections { target: page; function onVisibleChanged() { Qt.callLater(moveDialog.follow) } }
+        onRejected: page.boards.answerMove(question.board, question.key, "")
+        ColumnLayout {
+            spacing: Look.s
+            Words {
+                objectName: "boardMoveQuestion"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: "Move " + (moveDialog.question.key || "") + " to:"
+            }
+            Repeater {
+                model: moveDialog.question.choices || []
+                delegate: ActionButton {
+                    required property var modelData
+                    objectName: "boardMoveChoice_" + modelData.id
+                    Layout.fillWidth: true
+                    text: modelData.name
+                    onClicked: page.boards.answerMove(moveDialog.question.board, moveDialog.question.key, modelData.id)
+                }
+            }
+            DialogButtons {
+                cancelName: "boardMoveCancel"
+                acceptText: ""
+                onRejected: moveDialog.reject()
             }
         }
     }

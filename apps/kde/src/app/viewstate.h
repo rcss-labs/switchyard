@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
@@ -52,6 +53,10 @@ public:
 
     QString theme() const;                   // "system", "light" or "dark"
     void setTheme(const QString &theme);
+
+    /// The "Assignee" choice of each Jira board: {kind, id, name} by board id. An empty map forgets it.
+    QHash<quint64, QVariantMap> boardAssignees() const;
+    void setBoardAssignee(quint64 board, const QVariantMap &choice);
 
     bool toolsOpen() const;                  // the sidebar's "Tools", closed at first
     void setToolsOpen(bool open);

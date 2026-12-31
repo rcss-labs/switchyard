@@ -75,6 +75,25 @@ void ViewState::setSkillFilters(const QVariantMap &filters)
     for (auto it = filters.cbegin(); it != filters.cend(); ++it) m_settings.setValue("skills/" + it.key(), it.value().toString());
 }
 
+QHash<quint64, QVariantMap> ViewState::boardAssignees() const
+{
+    QHash<quint64, QVariantMap> out;
+    m_settings.beginGroup("boardAssignees");
+    for (const QString &board : m_settings.childGroups()) {
+        QVariantMap choice;
+        for (const char *key : {"kind", "id", "name"}) choice.insert(key, m_settings.value(board + '/' + key).toString());
+        out.insert(board.toULongLong(), choice);
+    }
+    m_settings.endGroup();
+    return out;
+}
+void ViewState::setBoardAssignee(quint64 board, const QVariantMap &choice)
+{
+    const QString group = "boardAssignees/" + QString::number(board);
+    m_settings.remove(group);
+    for (auto it = choice.cbegin(); it != choice.cend(); ++it) m_settings.setValue(group + '/' + it.key(), it.value().toString());
+}
+
 QString ViewState::theme() const
 {
     const QString t = m_settings.value("appearance/theme", "system").toString();
