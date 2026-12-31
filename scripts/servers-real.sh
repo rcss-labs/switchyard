@@ -530,7 +530,31 @@ scenario_capability() {
 
 # `yard` as the agent runs it.
 agent_yard() {
-  docker exec -i -e "SWITCHYARD_SESSION_ID=$session" "$run_id-agent" timeout 300 /opt/sy/yard "$@"
+  if [[ -n $yard_below_run ]]; then
+    yard_below_run 300 "$@"
+  else
+    docker exec -i -e "SWITCHYARD_SESSION_ID=$session" "$run_id-agent" timeout 300 /opt/sy/yard "$@"
+  fi
+}
+
+# Set when `yard` must be a process of the agent: Core answers about a lent connection only to
+# the agent's `yard run` and what is below it.
+yard_below_run=""
+
+# `yard` run by the agent of $session, in Core's container. Without input.
+yard_below_run() { # time limit, arguments of yard
+  in_core timeout $(($1 + 30)) bash -c '
+    set -eu
+    jobs=$HOME/jobs/$1 limit=$2
+    shift 2
+    [[ -p $jobs/next ]] || { echo "the agent of this session takes no command" >&2; exit 125; }
+    rm -f "$jobs/code"
+    printf "%s\n" "timeout $limit /opt/sy/yard ${*@Q} </dev/null >$jobs/out 2>$jobs/err
+      echo \$? >$jobs/code.new; mv $jobs/code.new $jobs/code" >"$jobs/next"
+    until [[ -e $jobs/code ]]; do sleep 0.1; done
+    cat "$jobs/out"
+    cat "$jobs/err" >&2
+    exit "$(<"$jobs/code")"' bash "$session" "$@" </dev/null
 }
 
 # `yard connect`, without input. Sets code, out, err.
@@ -1133,6 +1157,7 @@ routine_runs() { # ids of its connections
   done
   [[ $(jq -r .state <<<"${run:-null}") == running ]] || abort "the routine did not run: ${run:-no run}"
   session="$(jq -re .session_id <<<"$run")"
+  yard_below_run=1
 }
 
 # After everything else: the password of a saved connection stays in the key store.
