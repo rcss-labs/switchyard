@@ -158,7 +158,10 @@ fn a_slow_move_shows_at_once_is_sent_once_and_lets_another_ticket_move() {
     assert_eq!(rig.column(1), ["FIX-3", "FIX-1", "FIX-2"]);
     rig.answered(2);
     assert!(rig.controller.snapshot().board_moves.is_empty());
-    assert_eq!(rig.column(1), ["FIX-3", "FIX-1", "FIX-2"]);
+    // The two answers come at the same time, in either order.
+    let mut there = rig.column(1);
+    there.sort();
+    assert_eq!(there, ["FIX-1", "FIX-2", "FIX-3"]);
     assert_eq!(
         rig.sent(),
         [

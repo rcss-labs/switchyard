@@ -79,6 +79,11 @@ pub fn found_programs() -> Vec<AgentProgram> {
 }
 
 /// Core's rule for `claude_path` and `codex_path`: empty, `~/...` or a full path.
+/// In one piece: several threads answer on one connection, and their lines must not mix.
+fn write_line(stream: &mut impl Write, line: String) -> std::io::Result<()> {
+    stream.write_all((line + "\n").as_bytes())
+}
+
 fn path_setting_problem(label: &str, value: &str) -> Option<String> {
     if value.is_empty() || value.starts_with("~/") || value.starts_with('/') {
         None
@@ -610,7 +615,7 @@ fn serve_connection(
         let Ok(line) = line else { break };
         let Ok(request) = serde_json::from_str::<Request>(&line) else {
             let reply = Response::err(None, error_code::PARSE, "parse error");
-            let _ = writeln!(writer, "{}", serde_json::to_string(&reply).unwrap());
+            let _ = write_line(&mut writer, serde_json::to_string(&reply).unwrap());
             continue;
         };
         signs_in |= request.method == "calendar.sign_in";
@@ -624,10 +629,9 @@ fn serve_connection(
             if !live.is_empty() {
                 let before = exited_count(&data);
                 for mut run in live.iter().filter_map(|r| r.try_clone().ok()) {
-                    let _ = writeln!(
-                        run,
-                        "{}",
-                        json!({"jsonrpc": "2.0", "method": "stop", "params": {}})
+                    let _ = write_line(
+                        &mut run,
+                        json!({"jsonrpc": "2.0", "method": "stop", "params": {}}),
                     );
                 }
                 let end = std::time::Instant::now() + RUN_STOP_WAIT;
@@ -664,7 +668,7 @@ fn serve_connection(
             let reply = response(request.id, outcome);
             std::thread::spawn(move || {
                 std::thread::sleep(delay);
-                let _ = writeln!(late, "{}", serde_json::to_string(&reply).unwrap());
+                let _ = write_line(&mut late, serde_json::to_string(&reply).unwrap());
             });
             continue;
         }
@@ -699,7 +703,7 @@ fn serve_connection(
                         Ok(value) => Response::ok(id, value),
                         Err((code, message)) => Response::err(Some(id), code, message),
                     };
-                    let _ = writeln!(late, "{}", serde_json::to_string(&reply).unwrap());
+                    let _ = write_line(&mut late, serde_json::to_string(&reply).unwrap());
                 });
                 continue;
             }
@@ -726,7 +730,7 @@ fn serve_connection(
                         Ok(value) => Response::ok(id, value),
                         Err((code, message)) => Response::err(Some(id), code, message),
                     };
-                    let _ = writeln!(late, "{}", serde_json::to_string(&reply).unwrap());
+                    let _ = write_line(&mut late, serde_json::to_string(&reply).unwrap());
                 });
                 continue;
             }
@@ -756,10 +760,9 @@ fn serve_connection(
                     }
                     let (outcome, events) =
                         handle(&mut data.lock().unwrap(), &request.method, &params);
-                    let _ = writeln!(
-                        late,
-                        "{}",
-                        serde_json::to_string(&response(id, outcome)).unwrap()
+                    let _ = write_line(
+                        &mut late,
+                        serde_json::to_string(&response(id, outcome)).unwrap(),
                     );
                     for event in events {
                         broadcast(&subscribers, &event);
