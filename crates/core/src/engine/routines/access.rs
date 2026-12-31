@@ -41,14 +41,35 @@ impl Engine {
         routine_id: &str,
         but: Option<&str>,
     ) -> Result<(), String> {
-        let sessions = self.store.list_sessions().map_err(|e| e.to_string())?;
-        let of_it = sessions.iter().filter(|s| {
-            but != Some(s.id.as_str()) && s.routine.as_ref().is_some_and(|r| r.id == routine_id)
-        });
-        for session in of_it {
-            self.end_saved_grants(&session.id).map_err(|e| e.message)?;
+        let of_it = self.routine_sessions(routine_id)?;
+        for id in of_it.iter().filter(|id| but != Some(id.as_str())) {
+            self.end_saved_grants(id).map_err(|e| e.message)?;
         }
         Ok(())
+    }
+
+    /// The routine is about to have these connections: the agents of its runs lose the others.
+    /// What is new among them is lent to the next run only.
+    pub(super) fn narrow_routine_access(
+        &self,
+        routine_id: &str,
+        connections: &[String],
+    ) -> Result<(), String> {
+        for id in self.routine_sessions(routine_id)? {
+            self.narrow_saved_grants(&id, connections)
+                .map_err(|e| e.message)?;
+        }
+        Ok(())
+    }
+
+    /// The agents of this routine's runs.
+    fn routine_sessions(&self, routine_id: &str) -> Result<Vec<String>, String> {
+        let sessions = self.store.list_sessions().map_err(|e| e.to_string())?;
+        Ok(sessions
+            .into_iter()
+            .filter(|s| s.routine.as_ref().is_some_and(|r| r.id == routine_id))
+            .map(|s| s.id)
+            .collect())
     }
 
     /// A saved connection is about to be deleted: the routines that use it keep its name, to say

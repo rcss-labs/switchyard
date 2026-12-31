@@ -50,9 +50,11 @@ Before a run starts, each chosen connection is looked at. No agent is made, and 
 
 Put it right and press **Run now**. A machine that cannot be reached is found by the agent, which says so.
 
-The agent of the run can use those connections and no other saved one. A changed choice counts from the next run.
+A routine with connections and **a folder of its own** also needs you when the settings or instructions of the agent's tool in that folder are not the ones you accepted: `.claude`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `.codex`, `.agents`, `AGENTS.md` or `AGENTS.override.md`. Such a file can start commands in the next run, and an earlier run or another agent may have written it. The run names what changed. Look at it, then press **Run now**, which accepts what you were told of. This also happens once after you choose "do not ask again" in a run, when your tool saves that in the folder. Notes in other files hold up nothing.
 
-**The access ends when the next run gets its agent,** or when you delete the routine. A next run that is skipped or needs you ends nothing. Until then you can go on with the last agent. The earlier agents stay open, without the connections. An agent also loses the access when it is finished or removed.
+The agent of the run can use those connections and no other saved one. A connection that you add counts from the next run. One that you take out is taken from the agents of earlier runs at once, also in the middle of a run, and with it each database that goes through it. A connection that is open then ends within about 20 seconds.
+
+**The access ends when the next run gets its agent,** or when you switch off or delete the routine. Switching it on again does not give it back: press **Run now** for a new agent. A next run that is skipped or needs you ends nothing, and neither does a routine that runs once and is off after its run. Until then you can go on with the last agent. The earlier agents stay open, without the connections. An agent also loses the access when it is finished or removed.
 
 ## Results
 
@@ -65,7 +67,7 @@ The newest 50 runs of a routine are kept, and any older one that is not over. If
 | finished | It ended its turn and asks nothing, or the agent is over. The start of its last message is shown. |
 | failed | The agent could not be made, or it failed. |
 | skipped | The run before was still active. |
-| needs you | A connection has to be put right. No agent was made. |
+| needs you | A connection has to be put right, or tool settings in the routine's folder changed. No agent was made. |
 
 ## Agents and routines
 
@@ -89,8 +91,8 @@ The list of connections gives an agent access. It does not limit what the agent 
 - it can run plain `ssh` to any machine that your own keys open, chosen or not;
 - it can read your key store with your system's own tools, also the passwords of connections that it was not given;
 - a program that hides that an agent started it can ask Switchyard as the app does, and so save or approve a routine, or change the saved connections;
-- any agent on this computer can write into a routine's own folder or repository, and the next run reads what is there;
-- another agent on this computer can ask for the password of a connection that was lent to a running agent, as it can for that agent's own servers;
+- any agent on this computer can write into a routine's own folder or repository, and the next run reads what is there. Only changed tool settings in the folder of its own wait for you, and only with connections. Notes can still steer a run. Not looked at are what a link in the folder leads to, settings in the folders above it, settings of other programs, such as git, and what an agent that is still open writes while a run starts;
+- Switchyard gives the password of a connection only to the agent that has it, but a program that leaves its own agent and pretends to be of that one is not told apart;
 - with a connection, the agent can do there everything that the user on the server or database can do.
 
 "Cannot reach what was not chosen" is true for `yard`, not for the computer. Give a routine a login that can do only what its work needs.

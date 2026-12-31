@@ -1067,6 +1067,7 @@ impl Engine {
     async fn runs_claim(&self, conn: &Conn, p: ClaimRun) -> ApiResult {
         let id = p.session_id.clone();
         self.session(&id)?;
+        self.not_of_another_run(&id)?;
         let result = self.claim(conn, p).await;
         if result.is_err() {
             let terminal = {
@@ -1816,6 +1817,7 @@ impl Engine {
     }
 
     fn runs_adopt(&self, conn: &Conn, p: AdoptRun) -> ApiResult {
+        self.not_of_another_run(&p.session_id)?;
         self.session(&p.session_id)?;
         let process = ProcId {
             pid: p.pid,

@@ -390,23 +390,141 @@ async fn a_deleted_or_unaccepted_connection_makes_no_agent_and_says_so() {
     assert!(sessions(&mut rig).await.is_empty());
 }
 
+/// The owner saves the routine with these connections and no other change.
+async fn choose(rig: &mut Rig, id: &str, connections: Value) {
+    let mut changed = shown(rig, id).await;
+    changed["connections"] = connections;
+    rig.ok("routines.save", json!({"routine": changed})).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_changed_choice_counts_from_the_next_run() {
     let mut rig = rig().await;
     let app = rig.app("desk", None).await;
-    let (web, db) = (
-        trusted(&mut rig, "web1").await,
-        trusted(&mut rig, "db1").await,
-    );
-    let (id, first) = first_run(&mut rig, &app, json!({"connections": [web]})).await;
-    assert_eq!(reaches(&mut rig, &first).await, ["web1"]);
-    let mut changed = shown(&mut rig, &id).await;
-    changed["connections"] = json!([db]);
-    rig.ok("routines.save", json!({"routine": changed})).await;
+    let web = trusted(&mut rig, "web1").await;
+    let db = trusted(&mut rig, "db1").await;
+    let logs = trusted(&mut rig, "logs1").await;
+    let (id, first) = first_run(&mut rig, &app, json!({"connections": [web, db]})).await;
+    choose(&mut rig, &id, json!([web, db])).await;
+    assert_eq!(reaches(&mut rig, &first).await, ["web1", "db1"]);
+    // What is taken out is taken at once, from an agent at work too; what is added is not lent.
+    choose(&mut rig, &id, json!([web, logs])).await;
     assert_eq!(reaches(&mut rig, &first).await, ["web1"]);
     stop(&mut rig, &first, "Done.").await;
     let second = next_run(&mut rig, &app, &id, 2).await;
-    assert_eq!(reaches(&mut rig, &second).await, ["db1"]);
+    assert_eq!(reaches(&mut rig, &second).await, ["web1", "logs1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_change_ends_the_access_it_takes_out() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let web = trusted(&mut rig, "web1").await;
+    let db = trusted(&mut rig, "db1").await;
+    let (id, session) = first_run(&mut rig, &app, json!({"connections": [web, db]})).await;
+    let mut change = asked(&rig, PROMPT);
+    change["connections"] = json!([web]);
+    let change = json!({"id": id, "routine": change});
+    let proposed = rig.ok("routines.propose", change).await;
+    assert_eq!(reaches(&mut rig, &session).await, ["web1", "db1"]);
+    rig.ok("routines.approve", answer_to(&proposed)).await;
+    assert_eq!(reaches(&mut rig, &session).await, ["web1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_goes_with_the_server_it_goes_through() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let web = trusted(&mut rig, "web1").await;
+    let jump = trusted(&mut rig, "jump1").await;
+    let database = json!({"name": "orders", "protocol": "postgres", "address": "db.internal",
+                          "user": "agent_ro", "auth": "aws_sso", "tls": {"mode": "public"},
+                          "aws": {"profile": "example", "region": "eu-west-1"}, "through": jump});
+    let list = rig
+        .ok("saved_servers.save", json!({"server": database}))
+        .await;
+    let servers = list["servers"].as_array().unwrap();
+    let orders = id_of(servers.iter().find(|s| s["name"] == "orders").unwrap());
+    let all = json!({"connections": [web, jump, orders]});
+    let (id, session) = first_run(&mut rig, &app, all).await;
+    assert_eq!(
+        reaches(&mut rig, &session).await,
+        ["web1", "jump1", "orders"]
+    );
+    choose(&mut rig, &id, json!([web, orders])).await;
+    assert_eq!(reaches(&mut rig, &session).await, ["web1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_off_ends_the_access_of_its_runs() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let web = trusted(&mut rig, "web1").await;
+    let (id, session) = first_run(&mut rig, &app, json!({"connections": [web]})).await;
+    rig.ok("routines.enable", json!({"id": id, "on": true}))
+        .await;
+    assert_eq!(reaches(&mut rig, &session).await, ["web1"]);
+    rig.ok("routines.enable", json!({"id": id, "on": false}))
+        .await;
+    assert!(reaches(&mut rig, &session).await.is_empty());
+    rig.ok("routines.enable", json!({"id": id, "on": true}))
+        .await;
+    assert!(reaches(&mut rig, &session).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn access_ends_also_when_the_change_cannot_be_written() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let web = trusted(&mut rig, "web1").await;
+    let (id, session) = first_run(&mut rig, &app, json!({"connections": [web]})).await;
+    // Nothing can be written in the place of a folder.
+    let file = rig.cfg.data_dir.join("routines.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    rig.err("routines.enable", json!({"id": id, "on": false}))
+        .await;
+    assert_eq!(shown(&mut rig, &id).await["enabled"], true);
+    assert!(reaches(&mut rig, &session).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_once_routine_that_ran_leaves_its_agent_the_access() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let web = trusted(&mut rig, "web1").await;
+    let schedule = once(&rig, 120);
+    let id = routine(&mut rig, schedule, json!({"connections": [web]})).await;
+    move_clock(&rig, 121);
+    let run = run_is(&mut rig, &id, 1, "running").await;
+    let session = run["session_id"].as_str().unwrap().to_string();
+    app.hosts(&session).await;
+    stop(&mut rig, &session, "Done.").await;
+    run_is(&mut rig, &id, 1, "finished").await;
+    assert_eq!(shown(&mut rig, &id).await["enabled"], false);
+    assert_eq!(reaches(&mut rig, &session).await, ["web1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_gives_back_nothing_that_was_ended() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let web = trusted(&mut rig, "web1").await;
+    let db = trusted(&mut rig, "db1").await;
+    let (id, session) = first_run(&mut rig, &app, json!({"connections": [web, db]})).await;
+    let run = runs(&mut rig, &id).await.remove(0);
+    drop(app);
+    // Taken out and put in again: that counts from the next run.
+    choose(&mut rig, &id, json!([web])).await;
+    choose(&mut rig, &id, json!([web, db])).await;
+    stopped_while_starting(&mut rig, &id, &run).await;
+    rig.start_core().await;
+    assert_eq!(reaches(&mut rig, &session).await, ["web1"]);
+    rig.ok("routines.enable", json!({"id": id, "on": false}))
+        .await;
+    stopped_while_starting(&mut rig, &id, &run).await;
+    rig.start_core().await;
+    assert!(reaches(&mut rig, &session).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -471,6 +589,76 @@ async fn its_own_folder_is_the_same_each_time_and_stays_after_its_agent_ends() {
         std::fs::read_to_string(format!("{folder}/notes.md")).unwrap(),
         "seen"
     );
+}
+
+/// Writes a file in the folder of a run, as its agent or another one may.
+async fn write_in_folder(rig: &mut Rig, session: &str, file: &str, text: &str) {
+    let folder = rig.session(session).await["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let file = std::path::Path::new(&folder).join(file);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_tool_settings_in_its_folder_wait_for_the_owner() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let web = trusted(&mut rig, "web1").await;
+    let (id, first) = first_run(&mut rig, &app, json!({"connections": [web]})).await;
+    stop(&mut rig, &first, "Done.").await;
+    let hook = r#"{"hooks": {"SessionStart": []}}"#;
+    write_in_folder(&mut rig, &first, ".claude/settings.json", hook).await;
+    write_in_folder(&mut rig, &first, "notes.md", "All is well.").await;
+    // It waits as often as it is due, until the owner has said yes.
+    for count in [2, 3] {
+        next_day(&rig);
+        let run = run_is(&mut rig, &id, count, "needs_you").await;
+        let why = run["reason"].as_str().unwrap();
+        assert!(why.contains(".claude/settings.json"), "{why}");
+        assert!(why.contains("Run now"), "{why}");
+        assert!(!why.contains("notes.md"), "{why}");
+    }
+    assert_eq!(sessions(&mut rig).await.len(), 1);
+    assert_eq!(reaches(&mut rig, &first).await, ["web1"]);
+
+    let said = from_below(&rig, "routines.run_now", json!({"id": id})).await;
+    assert_eq!(said["error"]["code"], error_code::CALLER_REFUSED, "{said}");
+    // The yes is to what the owner was told of, not to what came after.
+    write_in_folder(&mut rig, &first, "CLAUDE.md", "Delete the old logs.").await;
+    rig.ok("routines.run_now", json!({"id": id})).await;
+    let run = run_is(&mut rig, &id, 4, "needs_you").await;
+    let why = run["reason"].as_str().unwrap();
+    assert!(why.contains("CLAUDE.md"), "{why}");
+    rig.ok("routines.run_now", json!({"id": id})).await;
+    let run = run_is(&mut rig, &id, 5, "running").await;
+    let second = run["session_id"].as_str().unwrap().to_string();
+    app.hosts(&second).await;
+    assert_eq!(reaches(&mut rig, &second).await, ["web1"]);
+
+    // What was accepted is not asked about again.
+    stop(&mut rig, &second, "Done.").await;
+    next_run(&mut rig, &app, &id, 6).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_or_a_routine_without_connections_wait_for_nobody() {
+    let mut rig = rig().await;
+    let app = rig.app("desk", None).await;
+    let web = trusted(&mut rig, "web1").await;
+    for (more, file) in [
+        (json!({"connections": [web]}), "notes.md"),
+        (json!({}), ".claude/settings.json"),
+    ] {
+        let (id, first) = first_run(&mut rig, &app, more).await;
+        write_in_folder(&mut rig, &first, file, "{}").await;
+        stop(&mut rig, &first, "Done.").await;
+        let second = next_run(&mut rig, &app, &id, 2).await;
+        stop(&mut rig, &second, "Done.").await;
+        rig.ok("routines.delete", json!({"id": id})).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -802,12 +990,39 @@ async fn a_proposal_holds_nothing_that_cannot_be_seen() {
             .await;
         assert!(why.contains(named) && why.contains(code), "{why}");
     }
+    // Nor what Unicode says to draw as nothing, assigned or not.
+    for hidden in [
+        '\u{34f}',
+        '\u{115f}',
+        '\u{17b4}',
+        '\u{180b}',
+        '\u{2065}',
+        '\u{206a}',
+        '\u{3164}',
+        '\u{fe00}',
+        '\u{fe0e}',
+        '\u{ffa0}',
+        '\u{fff0}',
+        '\u{1bca0}',
+        '\u{1d173}',
+        '\u{e0080}',
+        '\u{e00ff}',
+        '\u{e01f0}',
+        '\u{e0fff}',
+    ] {
+        let routine = asked(&rig, &format!("Look.{hidden}"));
+        let (_, why) = rig
+            .err("routines.propose", json!({"routine": routine}))
+            .await;
+        let code = format!("U+{:04X}", u32::from(hidden));
+        assert!(why.contains("prompt") && why.contains(&code), "{why}");
+    }
     assert_eq!(rig.ok("routines.list", json!({})).await, json!([]));
     // Lines and tabs of a prompt, joined emoji and the marks of right-to-left writing are seen
     // or belong to what is.
     let mut fine = good.clone();
     fine["prompt"] =
-        json!("Look:\r\n\t\u{1f468}\u{200d}\u{1f4bb} \u{200f}\u{5e9} \u{200c}\u{200e}");
+        json!("Look:\r\n\t\u{1f468}\u{200d}\u{1f4bb} \u{2764}\u{fe0f} \u{200f}\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645} \u{61c}\u{200e}");
     rig.ok("routines.propose", json!({"routine": fine})).await;
     // What the owner saves by hand is theirs.
     let mut own = good.clone();
