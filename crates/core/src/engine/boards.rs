@@ -130,7 +130,7 @@ impl Engine {
 
     /// Jira with the login of the Inbox. What fails here never marks the connector: a token may
     /// lack the right to read boards while the Inbox works.
-    async fn boards_jira(&self) -> Result<(JiraSource, Secret), String> {
+    pub(super) async fn boards_jira(&self) -> Result<(JiraSource, Secret), String> {
         let settings = self.settings();
         if let Some(lacks) = jira_lacks(&settings) {
             return Err(format!("Jira: {lacks}"));
@@ -430,6 +430,17 @@ impl Engine {
         }
         for id in shown_on {
             self.bus.publish(&Event::BoardsChanged { id });
+        }
+        // The Inbox can have the ticket too, and lists none that is over.
+        if let Ok(Some(_)) = self.store.get_source_item(&item_id(key)) {
+            let status = status.of_an_item();
+            let put = self
+                .store
+                .update_source_item(&item_id(key), |item| status.put_into(item));
+            match put {
+                Ok(_) => self.publish_unseen(),
+                Err(e) => tracing::warn!("the Inbox has the older status of a ticket: {e}"),
+            }
         }
     }
 

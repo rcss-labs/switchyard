@@ -64,6 +64,8 @@ struct Jira {
     myself_asked: AtomicUsize,
     /// Two moves into progress, neither called "In Progress".
     two_ways: AtomicBool,
+    /// There is a move to "Done".
+    can_finish: AtomicBool,
 }
 
 impl Jira {
@@ -138,6 +140,9 @@ impl HttpClient for Jira {
             }
             return ok(json!({"accountId": "1", "displayName": "Ann Example"}));
         }
+        if path.ends_with("/issue/bulkfetch") {
+            return ok(json!({"issues": [], "issueErrors": []}));
+        }
         if path.ends_with("/approximate-count") {
             return ok(json!({"count": 1}));
         }
@@ -165,6 +170,9 @@ impl HttpClient for Jira {
                 let to = |id: &str, target: Value| json!({"id": id, "name": id, "to": target});
                 let moves = match self.two_ways.load(Ordering::SeqCst) {
                     true => vec![to("21", status("5")), to("22", status("5"))],
+                    false if self.can_finish.load(Ordering::SeqCst) => {
+                        vec![to("11", status(DOING)), to("31", status("4"))]
+                    }
                     false => vec![to("11", status(DOING))],
                 };
                 let mut moves = moves;
@@ -190,6 +198,7 @@ impl HttpClient for Jira {
                     let to = match sent["transition"]["id"].as_str().unwrap() {
                         "21" => "5",
                         "22" => "6",
+                        "31" => "4",
                         _ => DOING,
                     };
                     self.tickets.lock().unwrap().get_mut(key).unwrap().0 = to.into();
@@ -1266,4 +1275,17 @@ async fn a_ticket_on_its_way_to_an_agent_is_not_moved_meanwhile() {
     assert!(why.contains("on its way"), "{why}");
     b.jira.hold.store(false, Ordering::SeqCst);
     b.settled("FIX-1").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ticket_that_is_moved_to_done_leaves_the_inbox_at_once() {
+    let mut b = boards().await;
+    b.jira.can_finish.store(true, Ordering::SeqCst);
+    b.jira.found.lock().unwrap().push("FIX-1".into());
+    b.rig.ok("inbox.refresh", json!({})).await;
+    let listed = b.rig.ok("inbox.list", json!({})).await;
+    assert_eq!(listed[0]["external_id"], "FIX-1");
+    let params = json!({"board_id": 7, "key": "FIX-1", "to": ["4"]});
+    b.rig.ok("boards.move", params).await;
+    assert_eq!(b.rig.ok("inbox.list", json!({})).await, json!([]));
 }

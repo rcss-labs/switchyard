@@ -2,10 +2,11 @@
 
 use super::connectors::{jira_lacks, no_longer_accepted, service_name, NoLogin};
 use super::*;
+use std::collections::HashSet;
 use std::time::Duration;
 use switchyard_intake::check::{poll_failure, PollFailure};
 use switchyard_intake::github::GithubSource;
-use switchyard_intake::jira::JiraSource;
+use switchyard_intake::jira::{self, JiraSource};
 use switchyard_intake::slack::SlackSource;
 use switchyard_intake::yumdrake::YumdrakeSource;
 use switchyard_intake::{IntakeError, Source, Token};
@@ -238,9 +239,15 @@ impl Engine {
         let read = tokio::time::timeout(limit, read)
             .await
             .map_err(|_| format!("{} did not answer in time", service_name(name)))??;
-        self.store
+        let stored = self
+            .store
             .set_source_item_read(&read)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // It leaves the list now, or comes back.
+        if item.source == SourceKind::Jira && jira::is_over(item) != jira::is_over(&stored) {
+            self.publish_unseen();
+        }
+        Ok(stored)
     }
 
     /// The item for an agent's brief: read first when it was not read since its last change.
@@ -320,9 +327,48 @@ impl Engine {
             let slack = self.slack_source(token);
             return self.look_at_slack(&slack, errors).await;
         }
-        for item in source.poll().await? {
-            if let Err(e) = self.store_polled(&item) {
+        let polled = source.poll().await?;
+        for item in &polled {
+            if let Err(e) = self.store_polled(item) {
                 errors.push(format!("{}: {e}", service_name(kind_name(kind))));
+            }
+        }
+        if kind == SourceKind::Jira {
+            if let Err(e) = self.look_for_finished_tickets(&polled).await {
+                tracing::warn!("finished tickets may stay in the Inbox: {e}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The usual query does not return a finished ticket, so nothing says that one is over. The
+    /// listed ones that a poll did not return are asked for their status.
+    async fn look_for_finished_tickets(&self, polled: &[SourceItem]) -> Result<(), String> {
+        let returned: HashSet<&str> = polled.iter().map(|i| i.external_id.as_str()).collect();
+        let missing: Vec<SourceItem> = {
+            let listed = self.listed();
+            let items = self.store.list_source_items().map_err(|e| e.to_string())?;
+            let missing = items.into_iter().filter(|item| {
+                item.source == SourceKind::Jira
+                    && !returned.contains(item.external_id.as_str())
+                    && listed(item)
+            });
+            missing.collect()
+        };
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let (jira, token) = self.boards_jira().await?;
+        let keys: Vec<String> = missing.iter().map(|i| i.external_id.clone()).collect();
+        let statuses = jira
+            .statuses_of(&keys)
+            .await
+            .map_err(|e| failure_words("jira", &e, &token).1)?;
+        for (key, status) in statuses.iter().filter(|(_, status)| status.is_over()) {
+            for item in missing.iter().filter(|item| item.external_id == *key) {
+                self.store
+                    .update_source_item(&item.id, |item| status.put_into(item))
+                    .map_err(|e| e.to_string())?;
             }
         }
         Ok(())

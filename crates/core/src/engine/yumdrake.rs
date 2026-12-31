@@ -7,6 +7,7 @@ use chrono::TimeDelta;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use switchyard_intake::brief;
+use switchyard_intake::jira;
 use switchyard_intake::yumdrake::{
     external_id, parse_external_id, settles, HandoffGap, Run, YumdrakeSource, FAILED_STATES,
 };
@@ -67,8 +68,8 @@ const KEPT: TimeDelta = TimeDelta::days(7);
 const RUN_WAIT: Duration = Duration::from_secs(10);
 
 impl Engine {
-    /// Says of each item whether the Inbox shows it: what a session works on always. The
-    /// settings are read once, for a whole list.
+    /// Says of each item whether the Inbox shows it: what a session works on always, but for a
+    /// ticket of Jira that is done or cancelled. The settings are read once, for a whole list.
     pub(super) fn listed(&self) -> impl Fn(&SourceItem) -> bool + '_ {
         let settings = self.settings();
         // What only a board put in the store is not the Inbox's, also with an agent.
@@ -81,6 +82,7 @@ impl Engine {
         let aws = on.then(|| self.aws_listable(&settings));
         move |item| match item.source {
             _ if of_a_board.contains(&item.id) => false,
+            SourceKind::Jira if jira::is_over(item) => false,
             _ if item.session_id.is_some() => true,
             // Of Slack, only what the owner marked.
             SourceKind::Slack => item.status == "reacted",

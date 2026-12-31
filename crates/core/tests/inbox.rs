@@ -30,6 +30,25 @@ struct Jira {
     write_status: AtomicUsize,
     /// A write waits while this is set.
     hold: AtomicBool,
+    /// Key, status and its category of the tickets that Jira has; the search returns those with
+    /// `true`.
+    tickets: Mutex<Vec<(&'static str, &'static str, &'static str, bool)>>,
+    /// The keys whose status was asked for.
+    asked: Mutex<Vec<String>>,
+}
+
+impl Jira {
+    fn issues(&self, wanted: impl Fn(&str, bool) -> bool) -> Vec<Value> {
+        let tickets = self.tickets.lock().unwrap();
+        let wanted = tickets.iter().filter(|t| wanted(t.0, t.3));
+        wanted
+            .map(|(key, status, category, _)| {
+                json!({"id": "1", "key": key, "fields": {"summary": format!("title of {key}"),
+                    "status": {"name": status, "statusCategory": {"key": category}},
+                    "updated": "2026-05-01T10:00:00.000+0000"}})
+            })
+            .collect()
+    }
 }
 
 #[async_trait]
@@ -47,7 +66,18 @@ impl HttpClient for Jira {
             return ok(json!([]));
         }
         if request.url.ends_with("/search/jql") {
-            return ok(json!({"issues": [], "isLast": true}));
+            let issues = self.issues(|_, found| found);
+            return ok(json!({"issues": issues, "isLast": true}));
+        }
+        if request.url.ends_with("/issue/bulkfetch") {
+            if self.down.load(Ordering::SeqCst) {
+                return Ok(HttpResponse::json(502, &json!({})));
+            }
+            let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+            let keys: Vec<String> = serde_json::from_value(body["issueIdsOrKeys"].clone()).unwrap();
+            let issues = self.issues(|key, _| keys.iter().any(|k| k == key));
+            *self.asked.lock().unwrap() = keys;
+            return ok(json!({"issues": issues, "issueErrors": []}));
         }
         if request.method != Method::Get {
             let path = request.url.split("/issue/").nth(1).unwrap().to_string();
@@ -488,4 +518,106 @@ async fn a_failed_read_before_a_write_says_that_nothing_was_sent() {
     let words = error["message"].as_str().unwrap();
     assert!(words.contains("Nothing was sent"), "{words}");
     assert!(rig.writes().is_empty());
+}
+
+impl Rig {
+    /// Asks Jira again, and answers the keys that the Inbox then lists.
+    async fn listed(&mut self) -> Vec<String> {
+        self.refresh().await;
+        self.keys().await
+    }
+
+    async fn refresh(&mut self) {
+        self.ok("inbox.refresh", json!({})).await;
+    }
+
+    async fn keys(&mut self) -> Vec<String> {
+        let listed = self
+            .ok("inbox.list", json!({"include_dismissed": true}))
+            .await;
+        let listed = listed.as_array().unwrap().iter();
+        let mut keys: Vec<String> = listed
+            .map(|item| item["external_id"].as_str().unwrap().to_string())
+            .collect();
+        keys.sort();
+        keys
+    }
+}
+
+#[tokio::test]
+async fn a_ticket_that_is_done_or_cancelled_leaves_the_inbox() {
+    let mut rig = rig().await;
+    let set = |rig: &Rig, tickets: &[(&'static str, &'static str, &'static str, bool)]| {
+        *rig.jira.tickets.lock().unwrap() = tickets.to_vec();
+    };
+    set(
+        &rig,
+        &[
+            ("DO-1", "To Do", "new", true),
+            ("DO-2", "To Do", "new", true),
+            ("DO-3", "To Do", "new", true),
+            ("DO-4", "To Do", "new", true),
+        ],
+    );
+    assert_eq!(rig.listed().await, ["DO-1", "DO-2", "DO-3", "DO-4"]);
+
+    // Finished tickets are no longer found by the search, so nothing tells of them. One that is
+    // only no longer found, for example given to somebody else, stays; so does a deleted one.
+    set(
+        &rig,
+        &[
+            ("DO-1", "Fertig", "done", false),
+            ("DO-2", "Cancelled", "indeterminate", false),
+            ("DO-3", "In Progress", "indeterminate", false),
+        ],
+    );
+    assert_eq!(rig.listed().await, ["DO-3", "DO-4"]);
+    // What is over is not asked for again, and what the search returned neither.
+    rig.refresh().await;
+    let mut asked = rig.jira.asked.lock().unwrap().clone();
+    asked.sort();
+    assert_eq!(asked, ["DO-3", "DO-4"]);
+
+    // A ticket that is opened again comes back, and a query that asks for finished ones does not
+    // bring them in.
+    set(
+        &rig,
+        &[
+            ("DO-1", "To Do", "new", true),
+            ("DO-9", "Done", "done", true),
+        ],
+    );
+    assert_eq!(rig.listed().await, ["DO-1", "DO-3", "DO-4"]);
+}
+
+#[tokio::test]
+async fn a_status_that_cannot_be_read_hides_nothing_and_leaves_jira_connected() {
+    let mut rig = rig().await;
+    *rig.jira.tickets.lock().unwrap() = vec![("DO-1", "To Do", "new", true)];
+    assert_eq!(rig.listed().await, ["DO-1"]);
+    *rig.jira.tickets.lock().unwrap() = vec![("DO-1", "Done", "done", false)];
+    rig.jira.down.store(true, Ordering::SeqCst);
+    assert_eq!(rig.listed().await, ["DO-1"]);
+    let entries = rig.ok("connectors.list", json!({})).await;
+    let mut entries = entries.as_array().unwrap().iter();
+    let jira = entries.find(|entry| entry["name"] == "jira").unwrap();
+    assert_eq!(jira["state"], "connected", "{jira}");
+}
+
+#[tokio::test]
+async fn a_finished_ticket_with_an_agent_leaves_the_inbox_and_the_agent_stays() {
+    let mut rig = rig().await;
+    rig.put(&item("DO-7", SourceKind::Jira, "To Do"));
+    let folder = rig.cfg.home.clone();
+    let session = rig
+        .ok(
+            "sessions.create",
+            json!({"source_item_id": "item:DO-7",
+                "workspace": {"kind": "folder", "path": folder}}),
+        )
+        .await;
+    *rig.jira.tickets.lock().unwrap() = vec![("DO-7", "Done", "done", false)];
+    assert!(rig.listed().await.is_empty());
+    let sessions = rig.ok("sessions.list", json!({})).await;
+    assert_eq!(sessions[0]["id"], session["id"]);
 }

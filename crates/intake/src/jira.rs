@@ -23,6 +23,8 @@ const PAGE_SIZE: u32 = 50;
 const MAX_PAGES: usize = 100;
 const COMMENTS: usize = 20;
 const PEOPLE: usize = 20;
+/// How many tickets Jira answers in one bulk read.
+const BULK: usize = 100;
 const SPRINT: &str = "com.pyxis.greenhopper.jira:gh-sprint";
 
 pub struct JiraSource {
@@ -287,6 +289,30 @@ impl JiraSource {
         send_checked(self.client.as_ref(), SERVICE, request, &self.retry)
             .await?
             .parse_json(SERVICE)
+    }
+
+    /// The status of these tickets now, by key. One that is gone or may not be seen is left out.
+    pub async fn statuses_of(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<(String, TicketStatus)>, IntakeError> {
+        let url = format!("{}/rest/api/3/issue/bulkfetch", self.base_url);
+        let mut found = Vec::new();
+        for some in keys.chunks(BULK) {
+            let body = json!({"issueIdsOrKeys": some, "fields": ["status"]});
+            let request = HttpRequest::post_json(&url, &body)
+                .header("Authorization", self.auth_header())
+                .header("Accept", "application/json");
+            let read = send_checked(self.client.as_ref(), SERVICE, request, &self.retry)
+                .await?
+                .parse_json(SERVICE)?;
+            let issues = read["issues"].as_array().into_iter().flatten();
+            found.extend(issues.filter_map(|issue| {
+                let key = issue["key"].as_str()?.to_string();
+                Some((key, TicketStatus::read(&issue["fields"]["status"])?))
+            }));
+        }
+        Ok(found)
     }
 
     pub(crate) async fn write(
@@ -693,6 +719,49 @@ pub(crate) fn status_chip(status: &Value) -> Option<ItemChip> {
     };
     let text = status["name"].as_str()?.to_string();
     Some(ItemChip { text, tone })
+}
+
+/// The status of a ticket as an item holds it: its name, and the chip that tells the category.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TicketStatus {
+    pub name: String,
+    pub chip: ItemChip,
+}
+
+impl TicketStatus {
+    pub(crate) fn read(status: &Value) -> Option<Self> {
+        let chip = status_chip(status)?;
+        Some(Self {
+            name: chip.text.clone(),
+            chip,
+        })
+    }
+
+    pub fn put_into(&self, item: &mut SourceItem) {
+        if let Some(detail) = &mut item.detail {
+            detail.chips.retain(|chip| chip.text != item.status);
+            detail.chips.insert(0, self.chip.clone());
+        }
+        item.status = self.name.clone();
+    }
+
+    pub fn is_over(&self) -> bool {
+        over(&self.name, Some(&self.chip))
+    }
+}
+
+/// Nothing is left to do for the ticket: its status is of Jira's category "done", which most
+/// workflows also give to a cancelled one, or it is called done or cancelled.
+pub fn is_over(item: &SourceItem) -> bool {
+    let chips = item.detail.iter().flat_map(|detail| &detail.chips);
+    let mut of_status = chips.filter(|chip| chip.text == item.status);
+    over(&item.status, of_status.next())
+}
+
+fn over(name: &str, chip: Option<&ItemChip>) -> bool {
+    let called = ["done", "cancelled", "canceled"];
+    chip.is_some_and(|chip| chip.tone == Tone::Good)
+        || called.iter().any(|word| name.eq_ignore_ascii_case(word))
 }
 
 /// Status, priority, sprint and labels.

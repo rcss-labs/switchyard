@@ -3,7 +3,9 @@
 
 use crate::error::IntakeError;
 use crate::http::{percent_encode, Method};
-use crate::jira::{is_issue_key, parse_jira_time, status_chip, type_label, JiraSource};
+use crate::jira::{
+    is_issue_key, parse_jira_time, status_chip, type_label, JiraSource, TicketStatus,
+};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -103,6 +105,14 @@ pub struct Status {
     pub name: String,
     /// The key of the status category.
     pub category: String,
+}
+
+impl Status {
+    pub fn of_an_item(&self) -> TicketStatus {
+        let status = json!({"name": self.name, "statusCategory": {"key": self.category}});
+        // It has a name, so it can be read.
+        TicketStatus::read(&status).expect("a status with a name")
+    }
 }
 
 /// A move that Jira offers for a ticket now.
