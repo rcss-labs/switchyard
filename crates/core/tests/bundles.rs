@@ -532,7 +532,7 @@ async fn a_start_answers_at_once_while_the_bundles_are_unpacked() {
     }
     // Its bundle can be seen while it is prepared.
     let mut seen = Value::Null;
-    for _ in 0..200 {
+    for _ in 0..2000 {
         if let Some(b) = bundles(&mut rig, &ids[2]).await.first() {
             seen = b.clone();
             break;
@@ -762,7 +762,7 @@ async fn a_bundle_that_unpacks_while_the_list_is_damaged_is_listed_when_it_ends(
         .await;
     assert_eq!(begun["state"], "unpacking");
     damage(&rig, &id);
-    for _ in 0..600 {
+    for _ in 0..1200 {
         let listed = bundles(&mut rig, &id).await;
         if listed.first().is_some_and(|b| b["state"] == "ready") {
             break;

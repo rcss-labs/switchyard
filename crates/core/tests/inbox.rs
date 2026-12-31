@@ -616,6 +616,13 @@ async fn a_finished_ticket_with_an_agent_leaves_the_inbox_and_the_agent_stays() 
                 "workspace": {"kind": "folder", "path": folder}}),
         )
         .await;
+    // Its brief reads the ticket once more, and this Jira has another status for that.
+    for _ in 0..400 {
+        if rig.ok("sessions.list", json!({})).await[0]["state"] != "preparing" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     *rig.jira.tickets.lock().unwrap() = vec![("DO-7", "Done", "done", false)];
     assert!(rig.listed().await.is_empty());
     let sessions = rig.ok("sessions.list", json!({})).await;
