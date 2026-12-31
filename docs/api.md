@@ -2053,10 +2053,13 @@ event routines_changed {}
 - A host's link relays no `routines.*` method.
 - A name is one line without control characters.
 - `propose` also refuses (-32602, naming the field and the character) a name, prompt, repository,
-  branch or folder with characters that cannot be seen: U+00AD, U+180E, U+200B, U+2028 to U+202E,
-  U+2060 to U+2064, U+2066 to U+2069, U+FEFF, U+FFF9 to U+FFFB, U+E0000 to U+E007F, U+E0100 to
-  U+E01EF and control characters (in a prompt, newline, carriage return and tab are allowed).
-  U+200C to U+200F are allowed. What the owner saves is not held to this.
+  branch or folder with characters that cannot be seen: control characters (in a prompt, newline,
+  carriage return and tab are allowed), U+2028, U+2029, U+FFF9 to U+FFFB, and Unicode's
+  `Default_Ignorable_Code_Point`: U+00AD, U+034F, U+115F, U+1160, U+17B4, U+17B5, U+180B to
+  U+180F, U+200B, U+202A to U+202E, U+2060 to U+206F, U+3164, U+FE00 to U+FE0E, U+FEFF, U+FFA0,
+  U+FFF0 to U+FFF8, U+1BCA0 to U+1BCA3, U+1D173 to U+1D17A and U+E0000 to U+E0FFF. Of these
+  U+200C to U+200F, U+061C and U+FE0F are allowed: joined emoji, Persian and right-to-left text
+  need them. What the owner saves is not held to this.
 - `routines.problem` has `problem`, a sentence with the path of the file, when `routines.json`
   could not be read at this start of Core; a file that was set aside is kept beside it as
   `routines.json.bad`.

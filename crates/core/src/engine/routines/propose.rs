@@ -13,14 +13,19 @@ use switchyard_proto::{
 const OPEN_MOST: usize = 20;
 /// The proposer of what no agent of Switchyard asked, as far as Core can see.
 const NO_AGENT: &str = "a program outside your agents";
-/// Whether the owner would not see `c` in what they are asked to approve. The joiners of emoji
-/// and Persian, and the marks of right-to-left writing (U+200C to U+200F), are not among them.
+/// Whether the owner would not see `c` in what they are asked to approve: controls, line and
+/// annotation marks, and all that Unicode says to draw as nothing (Default_Ignorable_Code_Point),
+/// also where no character is assigned yet. Left out of it are those that ordinary text needs:
+/// the joiners of emoji and Persian and the marks of right-to-left writing (U+200C to U+200F,
+/// U+061C), and U+FE0F, which gives an emoji its form.
 fn unseen(c: char) -> bool {
     c.is_control()
         || matches!(c,
-            '\u{ad}' | '\u{180e}' | '\u{200b}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
+            '\u{ad}' | '\u{34f}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0e}' | '\u{feff}'
+            | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// What an agent proposes is read by the owner before they say yes, so all of it can be seen.

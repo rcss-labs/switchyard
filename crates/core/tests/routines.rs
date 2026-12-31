@@ -920,12 +920,39 @@ async fn a_proposal_holds_nothing_that_cannot_be_seen() {
             .await;
         assert!(why.contains(named) && why.contains(code), "{why}");
     }
+    // Nor what Unicode says to draw as nothing, assigned or not.
+    for hidden in [
+        '\u{34f}',
+        '\u{115f}',
+        '\u{17b4}',
+        '\u{180b}',
+        '\u{2065}',
+        '\u{206a}',
+        '\u{3164}',
+        '\u{fe00}',
+        '\u{fe0e}',
+        '\u{ffa0}',
+        '\u{fff0}',
+        '\u{1bca0}',
+        '\u{1d173}',
+        '\u{e0080}',
+        '\u{e00ff}',
+        '\u{e01f0}',
+        '\u{e0fff}',
+    ] {
+        let routine = asked(&rig, &format!("Look.{hidden}"));
+        let (_, why) = rig
+            .err("routines.propose", json!({"routine": routine}))
+            .await;
+        let code = format!("U+{:04X}", u32::from(hidden));
+        assert!(why.contains("prompt") && why.contains(&code), "{why}");
+    }
     assert_eq!(rig.ok("routines.list", json!({})).await, json!([]));
     // Lines and tabs of a prompt, joined emoji and the marks of right-to-left writing are seen
     // or belong to what is.
     let mut fine = good.clone();
     fine["prompt"] =
-        json!("Look:\r\n\t\u{1f468}\u{200d}\u{1f4bb} \u{200f}\u{5e9} \u{200c}\u{200e}");
+        json!("Look:\r\n\t\u{1f468}\u{200d}\u{1f4bb} \u{2764}\u{fe0f} \u{200f}\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645} \u{61c}\u{200e}");
     rig.ok("routines.propose", json!({"routine": fine})).await;
     // What the owner saves by hand is theirs.
     let mut own = good.clone();
