@@ -60,6 +60,11 @@ struct BoardsView: View {
                 ForEach(store.boards.views) { Text(verbatim: $0.name).tag($0.id) }
             }
             .labelsHidden().fixedSize().accessibilityLabel("Board")
+            Picker("Assignee", selection: Binding(get: { store.boards.assignee }, set: { store.boards.chooseAssignee($0) })) {
+                ForEach(store.boards.assigneeOptions, id: \.choice) { Text(verbatim: $0.title).tag($0.choice) }
+            }
+            .fixedSize().accessibilityLabel("Assignee").accessibilityValue(Text(verbatim: store.boards.assigneeTitle))
+            if let note = store.boards.shownNote { Text(verbatim: note).font(.caption).foregroundStyle(Brand.quietInk).lineLimit(1) }
             if let sprint = board.sprint { Text(verbatim: sprint).font(.headline).lineLimit(1) }
             if let read = board.readAt {
                 SwiftUI.TimelineView(.everyMinute) { time in

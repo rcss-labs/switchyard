@@ -9,19 +9,20 @@ public struct FakeBoards: Sendable {
     /// What the next `boards.send` answers; nil is a send that runs.
     var answer: BoardSend?
 
-    private static func ticket(_ key: String, _ title: String, _ status: String) -> BoardTicket {
+    private static func ticket(_ key: String, _ title: String, _ status: String,
+                               assignee: String? = "Bo Example", assigneeId: String? = "account-bo") -> BoardTicket {
         BoardTicket(key: key, title: title, url: "https://example.com/browse/\(key)", status: status, typeLabel: "Task",
-                    priority: "Medium", assignee: "Bo Example")
+                    priority: "Medium", assignee: assignee, assigneeId: assigneeId)
     }
 
     static var sample: [BoardView] {
         [BoardView(id: 1, name: "Platform board", kind: "scrum", sprint: "Sprint 41", columns: [
-            BoardColumn(name: "To Do", statusIds: ["1"], tickets: [ticket("FIX-1", "Fix login", "To Do"), ticket("FIX-2", "Rotate keys", "To Do")]),
-            BoardColumn(name: "In Progress", statusIds: ["3"], tickets: [ticket("FIX-3", "Add an alarm", "In Progress")]),
-        ], readAt: Date()),
+            BoardColumn(name: "To Do", statusIds: ["1"], tickets: [ticket("FIX-1", "Fix login", "To Do"), ticket("FIX-2", "Rotate keys", "To Do", assignee: "al Example", assigneeId: "account-al")]),
+            BoardColumn(name: "In Progress", statusIds: ["3"], tickets: [ticket("FIX-3", "Add an alarm", "In Progress", assignee: nil, assigneeId: nil)]),
+        ], readAt: Date(), me: "account-al"),
          BoardView(id: 2, name: "Support board", kind: "kanban", columns: [
             BoardColumn(name: "Open", statusIds: ["1"], tickets: [ticket("FIX-4", "Answer the report", "Open")]),
-        ], readAt: Date())]
+        ], readAt: Date(), me: "account-al")]
     }
 }
 

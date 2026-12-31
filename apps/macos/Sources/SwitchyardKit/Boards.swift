@@ -46,13 +46,17 @@ public struct BoardTicket: Codable, Sendable, Equatable, Identifiable {
     public var typeLabel: String
     public var priority: String?
     public var assignee: String?
+    /// The account of the assignee: two people can have one name.
+    public var assigneeId: String?
     public var sessionId: String?
     public var id: String { key }
-    enum CodingKeys: String, CodingKey { case key, title, url, status, typeLabel = "type_label", priority, assignee, sessionId = "session_id" }
+    enum CodingKeys: String, CodingKey {
+        case key, title, url, status, typeLabel = "type_label", priority, assignee, assigneeId = "assignee_id", sessionId = "session_id"
+    }
     public init(key: String, title: String, url: String, status: String, typeLabel: String, priority: String? = nil,
-                assignee: String? = nil, sessionId: String? = nil) {
+                assignee: String? = nil, assigneeId: String? = nil, sessionId: String? = nil) {
         self.key = key; self.title = title; self.url = url; self.status = status; self.typeLabel = typeLabel
-        self.priority = priority; self.assignee = assignee; self.sessionId = sessionId
+        self.priority = priority; self.assignee = assignee; self.assigneeId = assigneeId; self.sessionId = sessionId
     }
 }
 
@@ -103,16 +107,18 @@ public struct BoardView: Codable, Sendable, Equatable, Identifiable {
     public var name: String
     public var kind: String
     public var sprint: String?
+    /// The account of the login, as in `assigneeId`.
+    public var me: String?
     public var columns: [BoardColumn]
     public var sends: [BoardSend]
     public var readAt: Date?
     public var problem: String?
     public var more: Bool
-    enum CodingKeys: String, CodingKey { case id, name, kind, sprint, columns, sends, readAt = "read_at", problem, more }
+    enum CodingKeys: String, CodingKey { case id, name, kind, sprint, me, columns, sends, readAt = "read_at", problem, more }
     public init(id: UInt64, name: String, kind: String, sprint: String? = nil, columns: [BoardColumn] = [], sends: [BoardSend] = [],
-                readAt: Date? = nil, problem: String? = nil, more: Bool = false) {
+                readAt: Date? = nil, problem: String? = nil, more: Bool = false, me: String? = nil) {
         self.id = id; self.name = name; self.kind = kind; self.sprint = sprint; self.columns = columns
-        self.sends = sends; self.readAt = readAt; self.problem = problem; self.more = more
+        self.sends = sends; self.readAt = readAt; self.problem = problem; self.more = more; self.me = me
     }
 }
 
@@ -158,6 +164,72 @@ extension CoreClient {
     }
 }
 
+/// Whose tickets the columns of a board show.
+public enum BoardAssignee: Hashable, Sendable {
+    case everyone, me, unassigned
+    /// `id` is nil for a ticket that names a person without an account.
+    case person(id: String?, name: String)
+}
+
+extension BoardAssignee {
+    /// Two people can have one name, so the account tells them apart; the name only where there is none.
+    fileprivate func isSamePerson(id: String?, name: String) -> Bool {
+        guard case .person(let mine, let myName) = self, mine == id else { return false }
+        return mine != nil || myName == name
+    }
+}
+
+extension BoardTicket {
+    /// Nil when nobody is assigned.
+    fileprivate var person: (id: String?, name: String)? {
+        (assignee ?? assigneeId).map { (assigneeId, $0) }
+    }
+}
+
+/// One line of the "Assignee" choice. `title` is text from outside, already cut to a length a menu can hold.
+public struct BoardAssigneeOption: Hashable, Sendable {
+    public var choice: BoardAssignee
+    public var title: String
+
+    private static let longestName = 40
+
+    fileprivate init(_ choice: BoardAssignee) {
+        self.choice = choice
+        switch choice {
+        case .everyone: title = "Everyone"
+        case .me: title = "Assigned to me"
+        case .unassigned: title = "Unassigned"
+        case .person(_, let name):
+            title = name.count > Self.longestName ? name.prefix(Self.longestName - 1) + "…" : name
+        }
+    }
+}
+
+/// A `BoardAssignee` as it is kept. `kind` is text, so a state saved by a newer version still loads.
+public struct SavedBoardAssignee: Codable, Equatable, Sendable {
+    public var kind: String
+    public var accountId: String?
+    public var name: String?
+
+    init(_ choice: BoardAssignee) {
+        switch choice {
+        case .everyone: kind = "everyone"
+        case .me: kind = "me"
+        case .unassigned: kind = "unassigned"
+        case .person(let id, let name): kind = "person"; accountId = id; self.name = name
+        }
+    }
+
+    var choice: BoardAssignee {
+        switch kind {
+        case "me": return .me
+        case "unassigned": return .unassigned
+        case "person": return name.map { .person(id: accountId, name: $0) } ?? .everyone
+        default: return .everyone
+        }
+    }
+}
+
 /// The page "Jira boards".
 @MainActor @Observable
 public final class BoardsModel {
@@ -176,6 +248,9 @@ public final class BoardsModel {
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var staleUpTo = 0
     @ObservationIgnored private var meanings: [UInt64: String] = [:]
+    /// The assignee choice of each board, by board id; no entry is "Everyone".
+    private(set) var savedAssignees: [String: SavedBoardAssignee] = [:]
+    @ObservationIgnored var changed: () -> Void = {}
 
     init() {}
 
@@ -209,9 +284,76 @@ public final class BoardsModel {
     /// The cards of "Send to Agent". A started one stands in its own column instead.
     public var sends: [BoardSend] { current?.sends.filter { $0.state != .started } ?? [] }
 
-    public func tickets(in column: BoardColumn) -> [BoardTicket] {
+    /// What the columns are filtered by. "Assigned to me" waits, still stored, while Core does not say who "me" is.
+    private var filter: BoardAssignee {
+        guard let board = current, let choice = savedAssignees[String(board.id)]?.choice else { return .everyone }
+        return choice == .me && board.me == nil ? .everyone : choice
+    }
+
+    /// Everyone with a ticket in a column of this board, by name.
+    private var people: [BoardAssignee] {
+        var people: [BoardAssignee] = []
+        for person in (current?.columns ?? []).flatMap(\.tickets).compactMap(\.person)
+        where !people.contains(where: { $0.isSamePerson(id: person.id, name: person.name) }) {
+            people.append(.person(id: person.id, name: person.name))
+        }
+        // A chosen person without a ticket now stays in the list, so the choice can be seen.
+        if case .person(let id, let name) = filter, !people.contains(where: { $0.isSamePerson(id: id, name: name) }) {
+            people.append(filter)
+        }
+        return people.sorted {
+            guard case .person(let firstId, let first) = $0, case .person(let secondId, let second) = $1 else { return false }
+            let order = first.localizedCaseInsensitiveCompare(second)
+            return order == .orderedSame ? (firstId ?? "") < (secondId ?? "") : order == .orderedAscending
+        }
+    }
+
+    public var assigneeOptions: [BoardAssigneeOption] {
+        let fixed: [BoardAssignee] = current?.me == nil ? [.everyone, .unassigned] : [.everyone, .me, .unassigned]
+        return (fixed + people).map(BoardAssigneeOption.init)
+    }
+
+    /// The choice as one of `assigneeOptions`: a renamed person is found by the account.
+    public var assignee: BoardAssignee {
+        let filter = filter
+        guard case .person(let id, let name) = filter else { return filter }
+        return people.first { $0.isSamePerson(id: id, name: name) } ?? filter
+    }
+
+    public var assigneeTitle: String { BoardAssigneeOption(assignee).title }
+
+    public func chooseAssignee(_ choice: BoardAssignee) {
+        guard let board = current?.id else { return }
+        savedAssignees[String(board)] = choice == .everyone ? nil : SavedBoardAssignee(choice)
+        changed()
+    }
+
+    func restore(assignees: [String: SavedBoardAssignee]) { savedAssignees = assignees }
+
+    /// "Showing X of Y tickets" while a choice is on.
+    public var shownNote: String? {
+        guard filter != .everyone, let columns = current?.columns else { return nil }
+        let shown = columns.reduce(0) { $0 + tickets(in: $1).count }
+        let all = columns.reduce(0) { $0 + unsent(in: $1).count }
+        return "Showing \(shown) of \(all) tickets"
+    }
+
+    /// The tickets of a column that are not on their way, whoever they are assigned to.
+    private func unsent(in column: BoardColumn) -> [BoardTicket] {
         let onTheWay = Set(sends.map(\.key))
         return column.tickets.filter { !onTheWay.contains($0.key) }
+    }
+
+    public func tickets(in column: BoardColumn) -> [BoardTicket] {
+        let tickets = unsent(in: column)
+        switch filter {
+        case .everyone: return tickets
+        case .me: return tickets.filter { $0.assigneeId == current?.me }
+        case .unassigned: return tickets.filter { $0.person == nil }
+        case .person(let id, let name):
+            let chosen = BoardAssignee.person(id: id, name: name)
+            return tickets.filter { ticket in ticket.person.map { chosen.isSamePerson(id: $0.id, name: $0.name) } == true }
+        }
     }
 
     public func load() async {
@@ -252,7 +394,7 @@ public final class BoardsModel {
     @discardableResult
     public func drop(_ dragged: [String], on target: BoardDropTarget) -> Bool {
         guard target == .send, let key = dragged.first, let board = current, !busy.contains(key),
-              board.columns.contains(where: { tickets(in: $0).contains { $0.key == key } }) else { return false }
+              board.columns.contains(where: { unsent(in: $0).contains { $0.key == key } }) else { return false }
         // Noted before anything is awaited: a second drop finds it.
         busy.insert(key)
         Task { await deliver(key, board: board.id) { try await $0.sendTicket(board: board.id, key: key, repoPath: nil, baseBranch: nil) } }

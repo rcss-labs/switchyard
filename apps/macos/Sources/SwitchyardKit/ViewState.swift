@@ -29,6 +29,8 @@ public struct ViewState: Codable, Equatable, Sendable {
     public var bundlesUntold: [String]?
     /// The engines whose sheet has said that the conversation is given to them.
     public var enginesTold: [String]?
+    /// Whose tickets each Jira board shows, by board id.
+    public var boardAssignees: [String: SavedBoardAssignee]?
     public init() {}
 }
 
