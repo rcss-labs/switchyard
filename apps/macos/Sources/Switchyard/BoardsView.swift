@@ -5,6 +5,7 @@ import SwitchyardKit
 struct BoardsView: View {
     @Environment(AppStore.self) private var store
     @State private var choosing: BoardSend?
+    @State private var targeted: BoardDropTarget?
 
     var body: some View {
         let boards = store.boards
@@ -26,9 +27,9 @@ struct BoardsView: View {
                     ScrollView(.horizontal) {
                         HStack(alignment: .top, spacing: 10) {
                             ForEach(Array(board.columns.enumerated()), id: \.offset) { _, part in
-                                let tickets = boards.tickets(in: part)
-                                column(part.name, count: tickets.count, target: .column) {
-                                    ForEach(tickets) { BoardTicketCard(ticket: $0) }
+                                let tickets = boards.tickets(in: part), targets = boards.moveTargets(from: part)
+                                column(part.name, count: tickets.count, target: .column(part.statusIds)) {
+                                    ForEach(tickets) { BoardTicketCard(ticket: $0, targets: targets) }
                                 }
                             }
                         }
@@ -45,6 +46,8 @@ struct BoardsView: View {
         .padding(16)
         .task { await boards.enter() }
         .sheet(item: $choosing) { BoardRepositorySheet(send: $0) }
+        // Closed only by an answer: the binding would otherwise cancel the question that follows this one.
+        .sheet(item: Binding(get: { boards.question }, set: { _ in })) { BoardMoveSheet(question: $0) }
     }
 
     private var reading: some View {
@@ -60,6 +63,11 @@ struct BoardsView: View {
                 ForEach(store.boards.views) { Text(verbatim: $0.name).tag($0.id) }
             }
             .labelsHidden().fixedSize().accessibilityLabel("Board")
+            Picker("Assignee", selection: Binding(get: { store.boards.assignee }, set: { store.boards.chooseAssignee($0) })) {
+                ForEach(store.boards.assigneeOptions, id: \.choice) { Text(verbatim: $0.title).tag($0.choice) }
+            }
+            .fixedSize().accessibilityLabel("Assignee").accessibilityValue(Text(verbatim: store.boards.assigneeTitle))
+            if let note = store.boards.shownNote { Text(verbatim: note).font(.caption).foregroundStyle(Brand.quietInk).lineLimit(1) }
             if let sprint = board.sprint { Text(verbatim: sprint).font(.headline).lineLimit(1) }
             if let read = board.readAt {
                 SwiftUI.TimelineView(.everyMinute) { time in
@@ -87,8 +95,11 @@ struct BoardsView: View {
         .frame(width: 240)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.045)))
+        .overlay { if targeted == target { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor, lineWidth: 2) } }
         .contentShape(Rectangle())
-        .dropDestination(for: String.self) { dragged, _ in store.boards.drop(dragged, on: target) }
+        .dropDestination(for: String.self) { dragged, _ in store.boards.drop(dragged, on: target) } isTargeted: { over in
+            if over { targeted = store.boards.takes(target) ? target : nil } else if targeted == target { targeted = nil }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(name)
     }
@@ -105,13 +116,17 @@ private struct BoardCardShape: ViewModifier {
 private struct BoardTicketCard: View {
     @Environment(AppStore.self) private var store
     let ticket: BoardTicket
+    /// The columns of "Move to".
+    let targets: [BoardColumn]
 
     var body: some View {
+        let moving = store.boards.isMoving(ticket.key)
         let link = ExternalLinks.safeURL(ticket.url, source: .jira, jiraBaseUrl: store.settings.jiraBaseUrl)
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(verbatim: ticket.key).font(.caption.monospaced().weight(.semibold))
                 Spacer(minLength: 0)
+                if moving { ProgressView().controlSize(.mini).accessibilityLabel("Moving \(ticket.key)") }
                 if let agent = ticket.sessionId {
                     Button { store.open(agent: agent) } label: { Image(systemName: "terminal.fill").foregroundStyle(Brand.orangeText) }
                         .buttonStyle(.plain).help("Open the agent of this ticket").accessibilityLabel("Open the agent of \(ticket.key)")
@@ -134,7 +149,8 @@ private struct BoardTicketCard: View {
             .help(link == nil ? ticket.title : "Open \(ticket.key) in Jira")
         }
         .modifier(BoardCardShape())
-        .draggable(ticket.key)
+        .opacity(moving ? 0.55 : 1)
+        .modifier(BoardTicketDrag(key: ticket.key, enabled: !store.boards.busy.contains(ticket.key)))
         .contextMenu { actions(link) }
     }
 
@@ -145,7 +161,56 @@ private struct BoardTicketCard: View {
     @ViewBuilder private func actions(_ link: URL?) -> some View {
         Button("Send to Agent") { Task { await store.boards.send(ticket.key) } }
             .disabled(store.boards.busy.contains(ticket.key) || store.connection != .connected)
+        if !targets.isEmpty {
+            Menu("Move to") {
+                ForEach(Array(targets.enumerated()), id: \.offset) { _, column in
+                    Button { store.boards.move(ticket.key, to: column.statusIds) } label: { Text(verbatim: column.name) }
+                }
+            }
+            .disabled(store.boards.busy.contains(ticket.key) || store.connection != .connected)
+        }
         if let link { Button("Open in Jira") { NSWorkspace.shared.open(link) } }
+    }
+}
+
+private struct BoardTicketDrag: ViewModifier {
+    @Environment(AppStore.self) private var store
+    let key: String
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            // Not `draggable`: the page has to know when a drag begins.
+            content.onDrag {
+                store.boards.startDrag(key)
+                return NSItemProvider(object: key as NSString)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Which status of the column a ticket goes to.
+struct BoardMoveSheet: View {
+    @Environment(AppStore.self) private var store
+    let question: BoardMoveQuestion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: question.title).font(.title3.weight(.semibold))
+            ForEach(question.choose) { status in
+                Button { store.boards.answer(question, with: status) } label: {
+                    Text(verbatim: status.name).lineLimit(1).frame(maxWidth: .infinity)
+                }
+                .controlSize(.large)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { store.boards.answer(question, with: nil) }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(16).frame(width: 320)
     }
 }
 

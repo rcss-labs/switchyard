@@ -73,7 +73,7 @@ public enum Capabilities {
     public static let servers = "servers"
     public static let calendar = "calendar", hold = "hold"
     public static let launcher = "launcher"
-    public static let jiraBoards = "jira_boards"
+    public static let jiraBoards = "jira_boards", boardMoves = "board_moves"
     public static let branches = "branches", filesSeen = "files_seen", toolbox = "toolbox", running = "running", bundles = "bundles", account = "account"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {

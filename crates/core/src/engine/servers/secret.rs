@@ -199,6 +199,7 @@ impl Engine {
     pub(crate) async fn servers_secret(&self, p: ServersSecretParams) -> ApiResult {
         let caller = self.servers_caller(&p.session_id)?;
         let row = self.server_row(&p.session_id, &p.id)?;
+        self.may_speak_for(&caller, &row)?;
         if row.stored.server.revision != p.revision {
             return Err(changed_since());
         }
@@ -333,7 +334,9 @@ impl Engine {
 
     /// `{logged_in}`.
     pub(crate) async fn servers_result(&self, p: ServersResultParams) -> ApiResult {
-        self.server_result(&self.servers_caller(&p.session_id)?, p)
+        let caller = self.servers_caller(&p.session_id)?;
+        self.may_speak_for(&caller, &self.server_row(&p.session_id, &p.id)?)?;
+        self.server_result(&caller, p)
     }
 
     pub(super) fn server_result(&self, caller: &Caller, p: ServersResultParams) -> ApiResult {

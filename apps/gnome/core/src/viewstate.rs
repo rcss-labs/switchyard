@@ -2,10 +2,12 @@
 //! page, filters, and the window and sidebar size. Nothing here is an agent's
 //! state: agents run in the app's own terminals, and quitting stops them (they are resumed next time).
 
+use crate::boards::AssigneeFilter;
 use crate::grouping::Grouping;
 use crate::state::AppState;
 use crate::viewmodel::sidebar_groups;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -76,6 +78,8 @@ pub struct ViewState {
     pub usage_split: Option<String>,
     pub machine_period: Option<String>,
     pub selection: Option<SavedSelection>,
+    /// Whose tickets each Jira board shows, by the board's number; "Everyone" is not stored.
+    pub board_assignees: BTreeMap<u64, AssigneeFilter>,
     pub inbox_source: Option<String>,
     pub inbox_unseen_only: bool,
     pub inbox_show_dismissed: bool,
@@ -137,12 +141,22 @@ impl ViewState {
             .into_iter()
             .filter_map(|row| serde_json::from_value(row).ok())
             .collect();
+        let board_assignees: BTreeMap<u64, AssigneeFilter> = object
+            .remove("board_assignees")
+            .and_then(|boards| boards.as_object().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(id, chosen)| {
+                Some((id.parse().ok()?, serde_json::from_value(chosen).ok()?))
+            })
+            .collect();
         let selection = object
             .remove("selection")
             .and_then(|s| serde_json::from_value::<SavedSelection>(s).ok());
         let mut state: ViewState = serde_json::from_value(value).unwrap_or_default();
         state.terminals = terminals;
         state.selection = selection;
+        state.board_assignees = board_assignees;
         state
     }
 
@@ -162,6 +176,21 @@ impl ViewState {
         file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
         file.sync_all()?;
         std::fs::rename(temp, path)
+    }
+
+    pub fn board_assignee(&self, board: u64) -> AssigneeFilter {
+        self.board_assignees
+            .get(&board)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_board_assignee(&mut self, board: u64, chosen: AssigneeFilter) {
+        if chosen == AssigneeFilter::Everyone {
+            self.board_assignees.remove(&board);
+        } else {
+            self.board_assignees.insert(board, chosen);
+        }
     }
 
     pub fn grouping(&self) -> Grouping {

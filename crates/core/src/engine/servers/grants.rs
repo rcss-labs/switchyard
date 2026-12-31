@@ -88,6 +88,34 @@ impl Engine {
         Ok(())
     }
 
+    /// Takes back what an agent was lent and is not in `chosen`, and what goes through that. It
+    /// lends nothing.
+    pub fn narrow_saved_grants(&self, session_id: &str, chosen: &[String]) -> Result<(), RpcError> {
+        {
+            let _rows = self.servers.book.rows.lock().unwrap();
+            let lent = self.store.saved_servers_of(session_id).map_err(store_err)?;
+            let book = self.lent_rows(session_id)?;
+            let goes = |id: &String| !chosen.contains(id) && lent.iter().any(|row| row.id == *id);
+            let way_goes = |id: &String| {
+                let way = found(&book, id).and_then(|row| row.stored.server.through.as_ref());
+                way.is_some_and(goes)
+            };
+            let kept: Vec<String> = lent
+                .iter()
+                .map(|row| row.id.clone())
+                .filter(|id| !goes(id) && !way_goes(id))
+                .collect();
+            if kept.len() == lent.len() {
+                return Ok(());
+            }
+            self.store
+                .set_grants(session_id, &kept)
+                .map_err(store_err)?;
+        }
+        self.server_changed(session_id);
+        Ok(())
+    }
+
     /// Looks at the connections chosen for a run, before its agent is made: the first one that
     /// only the owner can put right. It connects to nothing.
     pub fn saved_servers_problem(

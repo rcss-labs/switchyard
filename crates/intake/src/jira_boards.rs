@@ -3,7 +3,9 @@
 
 use crate::error::IntakeError;
 use crate::http::{percent_encode, Method};
-use crate::jira::{is_issue_key, parse_jira_time, status_chip, type_label, JiraSource};
+use crate::jira::{
+    is_issue_key, parse_jira_time, status_chip, type_label, JiraSource, TicketStatus,
+};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -54,6 +56,7 @@ pub struct Ticket {
     pub type_label: String,
     pub priority: Option<String>,
     pub assignee: Option<String>,
+    pub assignee_id: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -104,6 +107,14 @@ pub struct Status {
     pub category: String,
 }
 
+impl Status {
+    pub fn of_an_item(&self) -> TicketStatus {
+        let status = json!({"name": self.name, "statusCategory": {"key": self.category}});
+        // It has a name, so it can be read.
+        TicketStatus::read(&status).expect("a status with a name")
+    }
+}
+
 /// A move that Jira offers for a ticket now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Move {
@@ -125,6 +136,34 @@ pub enum Progress {
     Choose,
     NoSuchMove,
     AsksForFields,
+}
+
+/// What gets a ticket to one of several statuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Way {
+    /// The move to make.
+    Move(Move),
+    /// Moves lead to several of the statuses: the owner has to choose.
+    Choose(Vec<Status>),
+    NoSuchMove,
+    AsksForFields,
+}
+
+/// `to` holds the ids of the statuses that would do.
+pub fn way_to(moves: &[Move], to: &[String]) -> Way {
+    let fitting: Vec<&Move> = moves.iter().filter(|m| to.contains(&m.to.id)).collect();
+    let mut possible: Vec<&Move> = Vec::new();
+    for m in fitting.iter().filter(|m| !m.asks_for_fields) {
+        if !possible.iter().any(|known| known.to.id == m.to.id) {
+            possible.push(m);
+        }
+    }
+    match possible.as_slice() {
+        [] if fitting.is_empty() => Way::NoSuchMove,
+        [] => Way::AsksForFields,
+        [one] => Way::Move((*one).clone()),
+        several => Way::Choose(several.iter().map(|m| m.to.clone()).collect()),
+    }
 }
 
 /// The tickets of each column, in the order of `columns`. A ticket whose status is in no column
@@ -188,6 +227,7 @@ impl JiraSource {
             type_label: type_label(fields),
             priority: name(&fields["priority"], "name"),
             assignee: name(&fields["assignee"], "displayName"),
+            assignee_id: name(&fields["assignee"], "accountId"),
             updated_at: fields["updated"]
                 .as_str()
                 .and_then(parse_jira_time)
@@ -672,6 +712,7 @@ mod tests {
             type_label: String::new(),
             priority: None,
             assignee: None,
+            assignee_id: None,
             updated_at: chrono::Utc::now(),
         };
         let tickets = [
@@ -721,6 +762,23 @@ mod tests {
     fn asking(mut a_move: Move) -> Move {
         a_move.asks_for_fields = true;
         a_move
+    }
+
+    #[test]
+    fn the_way_to_a_column() {
+        let review = to("21", "3", "In Review", "indeterminate");
+        let again = to("22", "3", "In Review", "indeterminate");
+        let testing = to("31", "4", "Testing", "indeterminate");
+        let column = ["3".to_string(), "4".to_string()];
+        let way = |moves: &[Move]| way_to(moves, &column);
+        assert_eq!(way(&[to("51", "6", "Done", "done")]), Way::NoSuchMove);
+        assert_eq!(way(&[asking(review.clone())]), Way::AsksForFields);
+        // Two moves to one status are no choice, and one that asks for a field is not offered.
+        assert_eq!(way(&[review.clone(), again]), Way::Move(review.clone()));
+        let one = way(&[asking(testing.clone()), review.clone()]);
+        assert_eq!(one, Way::Move(review.clone()));
+        let both = Way::Choose(vec![review.to.clone(), testing.to.clone()]);
+        assert_eq!(way(&[review, testing]), both);
     }
 
     #[test]

@@ -10,14 +10,14 @@ use std::path::Path;
 use std::time::Duration;
 use switchyard_intake::jira::JiraSource;
 use switchyard_intake::jira_boards::{
-    move_to_progress, sorted_into, BoardTickets, Column, Progress, Status, Ticket,
+    move_to_progress, sorted_into, way_to, BoardTickets, Column, Progress, Status, Ticket, Way,
 };
 use switchyard_intake::{IntakeError, Token};
 use switchyard_proto::{
     AvailableBoards, BoardColumn, BoardInfo, BoardKey, BoardSend, BoardStatus, BoardTicket,
-    BoardView, BoardsAvailable, CreateSession, JiraBoardChoice, SendState, SendStep, SendTicket,
-    SourceKind, SuggestConfidence, SuggestMethod, WorkspaceRequest, WorkspaceSuggestion,
-    PROBLEM_CHOOSE_IN_PROGRESS,
+    BoardView, BoardsAvailable, CreateSession, JiraBoardChoice, MoveTicket, SendState, SendStep,
+    SendTicket, SourceKind, SuggestConfidence, SuggestMethod, TicketMoved, WorkspaceRequest,
+    WorkspaceSuggestion, PROBLEM_CHOOSE_IN_PROGRESS,
 };
 use switchyard_secrets::Secret;
 use switchyard_store::StoredSend;
@@ -25,6 +25,13 @@ use switchyard_workspace::{expand_tilde, git};
 
 const AGENTS_OPEN_WITH_YARD: &str =
     "An agent opens agents with `yard new`, not from a board. Only the owner sends a ticket.";
+const ONLY_THE_OWNER_MOVES: &str = "Only the owner moves a ticket on a board.";
+const MOVE_UNCLEAR: &str =
+    "Jira did not answer in time. Look where the ticket is before you move it again.";
+/// How long an app waits for the move of a ticket to another column.
+const OWN_MOVE_LIMIT: Duration = Duration::from_secs(25);
+/// Jira's boards show a move a moment after it was made.
+const SHOWN_AFTER: Duration = Duration::from_secs(2);
 const ASKS_FOR_FIELDS: &str =
     "Jira asks for more to move this ticket. Move it in Jira, then press Retry.";
 /// A board that was read longer ago than this is read again when it is looked at.
@@ -50,6 +57,8 @@ pub(super) struct Boards {
 struct Read {
     /// The Jira and login it was read with; another one has other boards under the same number.
     login: String,
+    /// The account of that login, once Jira said it.
+    me: Option<String>,
     kind: String,
     columns: Vec<Column>,
     tickets: Option<BoardTickets>,
@@ -86,6 +95,13 @@ fn login_of(settings: &Settings) -> String {
     format!("{} {}", settings.jira_base_url, settings.jira_email)
 }
 
+/// The site and the project of a ticket, as a chosen repository is kept for them.
+fn project_of(settings: &Settings, key: &str) -> Option<(String, String)> {
+    let site = settings.jira_base_url.trim().trim_end_matches('/');
+    let (project, _) = key.rsplit_once('-')?;
+    Some((site.to_lowercase(), project.to_uppercase()))
+}
+
 /// The answer for a ticket that has an agent: the app opens it.
 fn has_agent(key: &str, session: &Session) -> BoardSend {
     BoardSend {
@@ -114,7 +130,7 @@ impl Engine {
 
     /// Jira with the login of the Inbox. What fails here never marks the connector: a token may
     /// lack the right to read boards while the Inbox works.
-    async fn boards_jira(&self) -> Result<(JiraSource, Secret), String> {
+    pub(super) async fn boards_jira(&self) -> Result<(JiraSource, Secret), String> {
         let settings = self.settings();
         if let Some(lacks) = jira_lacks(&settings) {
             return Err(format!("Jira: {lacks}"));
@@ -178,6 +194,7 @@ impl Engine {
 
     async fn read_locked(&self, id: u64) {
         let login = login_of(&self.settings());
+        let known = self.kept_read(id).and_then(|read| read.me);
         let read = async {
             let (jira, token) = self.boards_jira().await?;
             let configuration = jira
@@ -188,7 +205,12 @@ impl Engine {
                 .tickets(id as i64)
                 .await
                 .map_err(|e| words(&e, &token))?;
-            Ok::<_, String>((configuration, tickets))
+            // Only a filter needs it, so a token that may not ask costs the board nothing.
+            let me = match known {
+                Some(me) => Some(me),
+                None => jira.own_account().await.ok(),
+            };
+            Ok::<_, String>((configuration, tickets, me))
         }
         .await;
         {
@@ -202,7 +224,8 @@ impl Engine {
             }
             kept.tried_at = Some(self.now());
             match read {
-                Ok((configuration, tickets)) => {
+                Ok((configuration, tickets, me)) => {
+                    kept.me = me;
                     kept.kind = configuration.kind;
                     kept.columns = configuration.columns;
                     kept.tickets = Some(tickets);
@@ -246,6 +269,7 @@ impl Engine {
                         type_label: ticket.type_label,
                         priority: ticket.priority,
                         assignee: ticket.assignee,
+                        assignee_id: ticket.assignee_id,
                     })
                     .collect(),
             })
@@ -269,6 +293,7 @@ impl Engine {
             name: choice.name.clone(),
             kind: read.kind,
             sprint: tickets.and_then(|t| t.sprint.clone()),
+            me: read.me.clone(),
             columns,
             sends,
             read_at: read.read_at,
@@ -319,6 +344,104 @@ impl Engine {
         let mut tasks = self.tasks.lock().unwrap();
         tasks.retain(|task| !task.is_finished());
         tasks.push(tokio::spawn(task));
+    }
+
+    // ---- moving a ticket to another column ----
+
+    pub(super) async fn boards_move(&self, p: MoveTicket) -> ApiResult {
+        self.not_an_agent("", ONLY_THE_OWNER_MOVES)?;
+        self.chosen_board(p.board_id)
+            .ok_or_else(|| not_found("board"))?;
+        let _deciding = self.deciding(&p.key).await;
+        if self.is_worked_on(&p.key) {
+            return Err(conflict(format!("{} is on its way: wait a moment.", p.key)));
+        }
+        self.ticket_of(p.board_id, &p.key).await?;
+        let columns = self.kept_read(p.board_id).unwrap_or_default().columns;
+        let column = columns
+            .iter()
+            .find(|column| p.to.iter().all(|id| column.status_ids.contains(id)))
+            .ok_or_else(|| not_found("column of this board"))?;
+        let done = tokio::time::timeout(OWN_MOVE_LIMIT, self.move_to_column(&p, &column.name))
+            .await
+            .unwrap_or_else(|_| Err(MOVE_UNCLEAR.into()));
+        // Also after an error: the board then shows where the ticket really is.
+        let engine = self.arc();
+        self.boards_spawn(async move {
+            tokio::time::sleep(SHOWN_AFTER).await;
+            engine.read_board(p.board_id).await;
+        });
+        to_value(&done.map_err(conflict)?)
+    }
+
+    async fn move_to_column(&self, p: &MoveTicket, column: &str) -> Result<TicketMoved, String> {
+        let (jira, token) = self.boards_jira().await?;
+        let said = |e: IntakeError| words(&e, &token);
+        let current = jira.status_of(&p.key).await.map_err(said)?;
+        let there = match p.to.contains(&current.id) {
+            true => current,
+            false => {
+                let moves = jira.moves(&p.key).await.map_err(said)?;
+                match way_to(&moves, &p.to) {
+                    Way::Move(one) => {
+                        jira.move_ticket(&p.key, &one.id).await.map_err(said)?;
+                        one.to
+                    }
+                    Way::Choose(statuses) => {
+                        let status = |s: Status| BoardStatus {
+                            id: s.id,
+                            name: s.name,
+                        };
+                        return Ok(TicketMoved {
+                            moved: false,
+                            choose: statuses.into_iter().map(status).collect(),
+                        });
+                    }
+                    Way::AsksForFields => {
+                        return Err(
+                            "Jira asks for more to move this ticket. Move it in Jira.".into()
+                        )
+                    }
+                    Way::NoSuchMove => {
+                        let from = current.name;
+                        return Err(format!("{} cannot go from {from} to {column}.", p.key));
+                    }
+                }
+            }
+        };
+        self.show_moved(&p.key, &there);
+        Ok(TicketMoved {
+            moved: true,
+            choose: Vec::new(),
+        })
+    }
+
+    /// Puts the ticket where it stands now on every board that was read.
+    fn show_moved(&self, key: &str, status: &Status) {
+        let mut shown_on = Vec::new();
+        for (id, read) in self.boards.reads.lock().unwrap().iter_mut() {
+            let tickets = read.tickets.iter_mut().flat_map(|t| &mut t.tickets);
+            for ticket in tickets.filter(|ticket| ticket.key == key) {
+                ticket.status_id = status.id.clone();
+                ticket.status = status.name.clone();
+                ticket.category = status.category.clone();
+                shown_on.push(*id);
+            }
+        }
+        for id in shown_on {
+            self.bus.publish(&Event::BoardsChanged { id });
+        }
+        // The Inbox can have the ticket too, and lists none that is over.
+        if let Ok(Some(_)) = self.store.get_source_item(&item_id(key)) {
+            let status = status.of_an_item();
+            let put = self
+                .store
+                .update_source_item(&item_id(key), |item| status.put_into(item));
+            match put {
+                Ok(_) => self.publish_unseen(),
+                Err(e) => tracing::warn!("the Inbox has the older status of a ticket: {e}"),
+            }
+        }
     }
 
     // ---- sending a ticket ----
@@ -446,7 +569,38 @@ impl Engine {
                 }
             }
         };
-        self.go_on(stored)
+        let answer = self.go_on(stored)?;
+        if let Some(path) = &p.repo_path {
+            self.remember_choice(&p.key, path);
+        }
+        Ok(answer)
+    }
+
+    /// The owner chose this repository: from now on a ticket of the project may name it.
+    fn remember_choice(&self, key: &str, path: &str) {
+        let Some((site, project)) = project_of(&self.settings(), key) else {
+            return;
+        };
+        let path = self.real_path(path);
+        if let Err(e) = self.store.remember_board_repo(&site, &project, &path) {
+            tracing::warn!("the repository chosen for a ticket cannot be remembered: {e}");
+        }
+    }
+
+    fn was_chosen_before(&self, key: &str, path: &str) -> Result<bool, RpcError> {
+        let Some((site, project)) = project_of(&self.settings(), key) else {
+            return Ok(false);
+        };
+        let path = self.real_path(path);
+        let chosen = self.store.is_board_repo(&site, &project, &path);
+        chosen.map_err(store_err)
+    }
+
+    /// One name for a folder that can be written in several ways.
+    fn real_path(&self, path: &str) -> String {
+        let path = expand_tilde(path, &self.cfg.home);
+        let real = std::fs::canonicalize(&path).unwrap_or(path);
+        real.to_string_lossy().into_owned()
     }
 
     pub(super) async fn boards_retry(&self, p: BoardKey) -> ApiResult {
@@ -533,7 +687,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Takes the owner's repository, or one that is sure; else asks and returns false.
+    /// Takes the owner's repository, or one that is sure and that the owner chose before for this
+    /// project; else asks and returns false. The text of a ticket is written by others, so it
+    /// may only pick among those.
     async fn settle_repository(&self, stored: &mut StoredSend) -> Result<bool, RpcError> {
         if stored.repo_path.is_some() {
             return Ok(true);
@@ -555,12 +711,14 @@ impl Engine {
             serde_json::from_value(suggestion).map_err(internal)?;
         let sure = suggestion.method == SuggestMethod::Link
             || suggestion.confidence == SuggestConfidence::High;
-        match suggestion.primary.as_ref().filter(|_| sure) {
-            Some(repo) => {
-                stored.repo_path = Some(repo.path.clone());
+        let named = suggestion.primary.as_ref().filter(|_| sure);
+        let named = named.map(|repo| repo.path.clone());
+        match named {
+            Some(path) if self.was_chosen_before(&stored.send.key, &path)? => {
+                stored.repo_path = Some(path);
                 Ok(true)
             }
-            None => {
+            _ => {
                 stored.send.state = SendState::NeedsYou;
                 stored.send.suggestion = Some(suggestion);
                 self.save_send(stored)?;

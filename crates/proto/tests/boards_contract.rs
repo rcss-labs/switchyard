@@ -14,11 +14,11 @@ fn same<T: serde::de::DeserializeOwned + serde::Serialize>(written: Value) -> T 
 #[test]
 fn a_board_and_what_is_sent_from_it_are_written_as_documented() {
     let view = same::<BoardView>(json!({
-        "id": 7, "name": "Platform board", "kind": "scrum", "sprint": "Sprint 41",
+        "id": 7, "name": "Platform board", "kind": "scrum", "sprint": "Sprint 41", "me": "a1",
         "columns": [{"name": "To Do", "status_ids": ["1"], "tickets": [{
             "key": "FIX-1", "title": "Fix login", "url": "https://example.com/browse/FIX-1",
             "status": "To Do", "type_label": "Bug", "priority": "High",
-            "assignee": "Bo Example", "session_id": "s1"}]}],
+            "assignee": "Bo Example", "assignee_id": "b7", "session_id": "s1"}]}],
         "sends": [{"key": "FIX-7", "title": "Rotate keys", "step": "repository",
             "state": "needs_you", "suggestion": {"primary": null, "also": [],
             "confidence": "none", "reason": "", "method": "none", "problem": null}}],
@@ -43,11 +43,14 @@ fn a_board_and_what_is_sent_from_it_are_written_as_documented() {
     same::<SendTicket>(json!({"board_id": 7, "key": "FIX-1", "repo_path": "/r",
         "base_branch": "main"}));
     same::<BoardKey>(json!({"board_id": 7, "key": "FIX-1"}));
+    same::<MoveTicket>(json!({"board_id": 7, "key": "FIX-1", "to": ["3", "5"]}));
+    same::<TicketMoved>(json!({"moved": false, "choose": [{"id": "3", "name": "In Progress"}]}));
 }
 
 #[test]
 fn the_names_and_the_setting_are_the_documented_ones() {
     assert_eq!(CAPABILITY_JIRA_BOARDS, "jira_boards");
+    assert_eq!(CAPABILITY_BOARD_MOVES, "board_moves");
     assert_eq!(
         [
             method::BOARDS_AVAILABLE,
@@ -57,6 +60,7 @@ fn the_names_and_the_setting_are_the_documented_ones() {
             method::BOARDS_SEND,
             method::BOARDS_RETRY,
             method::BOARDS_REMOVE,
+            method::BOARDS_MOVE,
         ],
         [
             "boards.available",
@@ -66,6 +70,7 @@ fn the_names_and_the_setting_are_the_documented_ones() {
             "boards.send",
             "boards.retry",
             "boards.remove",
+            "boards.move",
         ]
     );
     assert_eq!(

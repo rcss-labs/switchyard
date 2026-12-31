@@ -601,6 +601,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_LAUNCHER,
             switchyard_proto::CAPABILITY_ROUTINES,
             switchyard_proto::CAPABILITY_JIRA_BOARDS,
+            switchyard_proto::CAPABILITY_BOARD_MOVES,
         ]
         .map(str::to_string)
         .to_vec()
@@ -777,6 +778,7 @@ impl Api for Engine {
             Call::BoardsSend(p) => self.boards_send(p).await,
             Call::BoardsRetry(p) => self.boards_retry(p).await,
             Call::BoardsRemove(p) => self.boards_remove(p).await,
+            Call::BoardsMove(p) => self.boards_move(p).await,
             Call::TemplatesList => self.templates_list(),
             Call::TemplatesSave(p) => self.templates_save(p.template),
             Call::TemplatesDelete(p) => self.templates_delete(&p.id),

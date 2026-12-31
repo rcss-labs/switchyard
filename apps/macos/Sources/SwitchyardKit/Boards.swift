@@ -46,13 +46,17 @@ public struct BoardTicket: Codable, Sendable, Equatable, Identifiable {
     public var typeLabel: String
     public var priority: String?
     public var assignee: String?
+    /// The account of the assignee: two people can have one name.
+    public var assigneeId: String?
     public var sessionId: String?
     public var id: String { key }
-    enum CodingKeys: String, CodingKey { case key, title, url, status, typeLabel = "type_label", priority, assignee, sessionId = "session_id" }
+    enum CodingKeys: String, CodingKey {
+        case key, title, url, status, typeLabel = "type_label", priority, assignee, assigneeId = "assignee_id", sessionId = "session_id"
+    }
     public init(key: String, title: String, url: String, status: String, typeLabel: String, priority: String? = nil,
-                assignee: String? = nil, sessionId: String? = nil) {
+                assignee: String? = nil, assigneeId: String? = nil, sessionId: String? = nil) {
         self.key = key; self.title = title; self.url = url; self.status = status; self.typeLabel = typeLabel
-        self.priority = priority; self.assignee = assignee; self.sessionId = sessionId
+        self.priority = priority; self.assignee = assignee; self.assigneeId = assigneeId; self.sessionId = sessionId
     }
 }
 
@@ -103,16 +107,18 @@ public struct BoardView: Codable, Sendable, Equatable, Identifiable {
     public var name: String
     public var kind: String
     public var sprint: String?
+    /// The account of the login, as in `assigneeId`.
+    public var me: String?
     public var columns: [BoardColumn]
     public var sends: [BoardSend]
     public var readAt: Date?
     public var problem: String?
     public var more: Bool
-    enum CodingKeys: String, CodingKey { case id, name, kind, sprint, columns, sends, readAt = "read_at", problem, more }
+    enum CodingKeys: String, CodingKey { case id, name, kind, sprint, me, columns, sends, readAt = "read_at", problem, more }
     public init(id: UInt64, name: String, kind: String, sprint: String? = nil, columns: [BoardColumn] = [], sends: [BoardSend] = [],
-                readAt: Date? = nil, problem: String? = nil, more: Bool = false) {
+                readAt: Date? = nil, problem: String? = nil, more: Bool = false, me: String? = nil) {
         self.id = id; self.name = name; self.kind = kind; self.sprint = sprint; self.columns = columns
-        self.sends = sends; self.readAt = readAt; self.problem = problem; self.more = more
+        self.sends = sends; self.readAt = readAt; self.problem = problem; self.more = more; self.me = me
     }
 }
 
@@ -120,6 +126,15 @@ public struct BoardView: Codable, Sendable, Equatable, Identifiable {
 public enum BoardsEmpty: Equatable, Sendable { case noneChosen, reading, failed(String) }
 
 extension BoardView {
+    /// Puts the ticket on top of the column it goes to, where it is seen. One that is there already keeps its place.
+    mutating func place(_ move: BoardMove) {
+        guard let to = columns.firstIndex(where: { !Set($0.statusIds).isDisjoint(with: move.to) }),
+              let from = columns.firstIndex(where: { $0.tickets.contains { $0.key == move.key } }), from != to,
+              let ticket = columns[from].tickets.first(where: { $0.key == move.key }) else { return }
+        columns[from].tickets.removeAll { $0.key == move.key }
+        columns[to].tickets.insert(ticket, at: 0)
+    }
+
     /// Core answered before Jira did: nothing is known of this board yet.
     public var neverRead: Bool { readAt == nil && problem == nil }
 }
@@ -132,8 +147,30 @@ public enum BoardWords {
     }
 }
 
-/// Where something is dropped: only the column "Send to Agent" takes it.
-public enum BoardDropTarget: Sendable { case send, column }
+/// Where something is dropped: "Send to Agent", or a column of the board with its `statusIds`.
+public enum BoardDropTarget: Sendable, Equatable { case send, column([String]) }
+
+/// The answer of `boards.move`. Not moved: the owner chooses one of `choose`.
+public struct TicketMoved: Codable, Sendable, Equatable {
+    public var moved: Bool
+    public var choose: [BoardStatus]
+    public init(moved: Bool, choose: [BoardStatus] = []) { self.moved = moved; self.choose = choose }
+}
+
+/// A ticket on its way to the column that has these statuses.
+struct BoardMove: Equatable, Sendable {
+    var board: UInt64
+    var key: String
+    var to: [String]
+}
+
+/// Several statuses of the column would do: "Move FIX-1 to:".
+public struct BoardMoveQuestion: Equatable, Sendable, Identifiable {
+    let move: BoardMove
+    public let choose: [BoardStatus]
+    public var id: String { move.key }
+    public var title: String { "Move \(move.key) to:" }
+}
 
 extension CoreClient {
     public func availableBoards(query: String) async throws -> BoardsAvailable {
@@ -156,6 +193,82 @@ extension CoreClient {
     public func removeTicket(board: UInt64, key: String) async throws {
         try await call("boards.remove", params: ["board_id": .number(Double(board)), "key": .string(key)])
     }
+    /// Core may take 25 s for it.
+    public func moveTicket(board: UInt64, key: String, to: [String]) async throws -> TicketMoved {
+        do {
+            return try await call("boards.move", params: ["board_id": .number(Double(board)), "key": .string(key), "to": .array(to.map(JSONValue.string))],
+                                  timeout: .seconds(30))
+        } catch CoreError.rpc(let code, let message) where code == CoreError.conflictCode {
+            // Nothing was "already decided": the sentence of Core says it all.
+            throw CoreError.rpc(code: CoreError.refusedCode, message: message)
+        }
+    }
+}
+
+/// Whose tickets the columns of a board show.
+public enum BoardAssignee: Hashable, Sendable {
+    case everyone, me, unassigned
+    /// `id` is nil for a ticket that names a person without an account.
+    case person(id: String?, name: String)
+}
+
+extension BoardAssignee {
+    /// Two people can have one name, so the account tells them apart; the name only where there is none.
+    fileprivate func isSamePerson(id: String?, name: String) -> Bool {
+        guard case .person(let mine, let myName) = self, mine == id else { return false }
+        return mine != nil || myName == name
+    }
+}
+
+extension BoardTicket {
+    /// Nil when nobody is assigned.
+    fileprivate var person: (id: String?, name: String)? {
+        (assignee ?? assigneeId).map { (assigneeId, $0) }
+    }
+}
+
+/// One line of the "Assignee" choice. `title` is text from outside, already cut to a length a menu can hold.
+public struct BoardAssigneeOption: Hashable, Sendable {
+    public var choice: BoardAssignee
+    public var title: String
+
+    private static let longestName = 40
+
+    fileprivate init(_ choice: BoardAssignee) {
+        self.choice = choice
+        switch choice {
+        case .everyone: title = "Everyone"
+        case .me: title = "Assigned to me"
+        case .unassigned: title = "Unassigned"
+        case .person(_, let name):
+            title = name.count > Self.longestName ? name.prefix(Self.longestName - 1) + "…" : name
+        }
+    }
+}
+
+/// A `BoardAssignee` as it is kept. `kind` is text, so a state saved by a newer version still loads.
+public struct SavedBoardAssignee: Codable, Equatable, Sendable {
+    public var kind: String
+    public var accountId: String?
+    public var name: String?
+
+    init(_ choice: BoardAssignee) {
+        switch choice {
+        case .everyone: kind = "everyone"
+        case .me: kind = "me"
+        case .unassigned: kind = "unassigned"
+        case .person(let id, let name): kind = "person"; accountId = id; self.name = name
+        }
+    }
+
+    var choice: BoardAssignee {
+        switch kind {
+        case "me": return .me
+        case "unassigned": return .unassigned
+        case "person": return name.map { .person(id: accountId, name: $0) } ?? .everyone
+        default: return .everyone
+        }
+    }
 }
 
 /// The page "Jira boards".
@@ -163,6 +276,8 @@ extension CoreClient {
 public final class BoardsModel {
     /// Core has the capability `jira_boards`.
     public internal(set) var supported = false
+    /// Core has the capability `board_moves`.
+    public internal(set) var movesSupported = false
     public private(set) var views: [BoardView] = []
     /// The board the owner switched to; nil is the first.
     private var selected: UInt64?
@@ -171,18 +286,31 @@ public final class BoardsModel {
     public private(set) var refreshing = false
     /// Tickets with a call on its way: nothing second is sent for them.
     public private(set) var busy: Set<String> = []
+    private var moves: [BoardMove] = []
+    private var questions: [BoardMoveQuestion] = []
+    /// What the owner has to choose now; the next one follows.
+    public var question: BoardMoveQuestion? { questions.first }
+    @ObservationIgnored private var dragged: (board: UInt64, key: String)?
     @ObservationIgnored weak var store: AppStore?
     /// An answer to an older question does not replace a newer one.
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var staleUpTo = 0
     @ObservationIgnored private var meanings: [UInt64: String] = [:]
+    /// The assignee choice of each board, by board id; no entry is "Everyone".
+    private(set) var savedAssignees: [String: SavedBoardAssignee] = [:]
+    @ObservationIgnored var changed: () -> Void = {}
 
     init() {}
 
     /// The sidebar has the page: Core knows boards and one is chosen.
     public var shown: Bool { supported && store?.settings.jiraBoards?.isEmpty == false }
 
-    public var current: BoardView? { views.first { $0.id == selected } ?? views.first }
+    /// The board as it is shown: a ticket that is being moved stands in its new column, whatever Core lists meanwhile.
+    public var current: BoardView? {
+        guard var board = views.first(where: { $0.id == selected }) ?? views.first else { return nil }
+        for move in moves where move.board == board.id { board.place(move) }
+        return board
+    }
 
     public var emptyNote: BoardsEmpty {
         if store?.settings.jiraBoards?.isEmpty != false { return .noneChosen }
@@ -209,9 +337,76 @@ public final class BoardsModel {
     /// The cards of "Send to Agent". A started one stands in its own column instead.
     public var sends: [BoardSend] { current?.sends.filter { $0.state != .started } ?? [] }
 
-    public func tickets(in column: BoardColumn) -> [BoardTicket] {
+    /// What the columns are filtered by. "Assigned to me" waits, still stored, while Core does not say who "me" is.
+    private var filter: BoardAssignee {
+        guard let board = current, let choice = savedAssignees[String(board.id)]?.choice else { return .everyone }
+        return choice == .me && board.me == nil ? .everyone : choice
+    }
+
+    /// Everyone with a ticket in a column of this board, by name.
+    private var people: [BoardAssignee] {
+        var people: [BoardAssignee] = []
+        for person in (current?.columns ?? []).flatMap(\.tickets).compactMap(\.person)
+        where !people.contains(where: { $0.isSamePerson(id: person.id, name: person.name) }) {
+            people.append(.person(id: person.id, name: person.name))
+        }
+        // A chosen person without a ticket now stays in the list, so the choice can be seen.
+        if case .person(let id, let name) = filter, !people.contains(where: { $0.isSamePerson(id: id, name: name) }) {
+            people.append(filter)
+        }
+        return people.sorted {
+            guard case .person(let firstId, let first) = $0, case .person(let secondId, let second) = $1 else { return false }
+            let order = first.localizedCaseInsensitiveCompare(second)
+            return order == .orderedSame ? (firstId ?? "") < (secondId ?? "") : order == .orderedAscending
+        }
+    }
+
+    public var assigneeOptions: [BoardAssigneeOption] {
+        let fixed: [BoardAssignee] = current?.me == nil ? [.everyone, .unassigned] : [.everyone, .me, .unassigned]
+        return (fixed + people).map(BoardAssigneeOption.init)
+    }
+
+    /// The choice as one of `assigneeOptions`: a renamed person is found by the account.
+    public var assignee: BoardAssignee {
+        let filter = filter
+        guard case .person(let id, let name) = filter else { return filter }
+        return people.first { $0.isSamePerson(id: id, name: name) } ?? filter
+    }
+
+    public var assigneeTitle: String { BoardAssigneeOption(assignee).title }
+
+    public func chooseAssignee(_ choice: BoardAssignee) {
+        guard let board = current?.id else { return }
+        savedAssignees[String(board)] = choice == .everyone ? nil : SavedBoardAssignee(choice)
+        changed()
+    }
+
+    func restore(assignees: [String: SavedBoardAssignee]) { savedAssignees = assignees }
+
+    /// "Showing X of Y tickets" while a choice is on.
+    public var shownNote: String? {
+        guard filter != .everyone, let columns = current?.columns else { return nil }
+        let shown = columns.reduce(0) { $0 + tickets(in: $1).count }
+        let all = columns.reduce(0) { $0 + unsent(in: $1).count }
+        return "Showing \(shown) of \(all) tickets"
+    }
+
+    /// The tickets of a column that are not on their way, whoever they are assigned to.
+    private func unsent(in column: BoardColumn) -> [BoardTicket] {
         let onTheWay = Set(sends.map(\.key))
         return column.tickets.filter { !onTheWay.contains($0.key) }
+    }
+
+    public func tickets(in column: BoardColumn) -> [BoardTicket] {
+        let tickets = unsent(in: column)
+        switch filter {
+        case .everyone: return tickets
+        case .me: return tickets.filter { $0.assigneeId == current?.me }
+        case .unassigned: return tickets.filter { $0.person == nil }
+        case .person(let id, let name):
+            let chosen = BoardAssignee.person(id: id, name: name)
+            return tickets.filter { ticket in ticket.person.map { chosen.isSamePerson(id: $0.id, name: $0.name) } == true }
+        }
     }
 
     public func load() async {
@@ -248,15 +443,91 @@ public final class BoardsModel {
         if await store.run({ try await store.client.refreshBoard(id) }) != nil { await load() }
     }
 
-    /// true: the drop was taken and the ticket is sent.
+    /// A drag of a ticket began. Its text alone does not say that it is a ticket, nor of which board.
+    public func startDrag(_ key: String) { dragged = current.map { ($0.id, key) } }
+
+    /// The dragged ticket can be dropped there.
+    public func takes(_ target: BoardDropTarget) -> Bool {
+        guard let dragged, dragged.board == current?.id else { return false }
+        switch target {
+        case .send: return !busy.contains(dragged.key) && column(of: dragged.key) != nil
+        case .column(let statusIds): return canMove(dragged.key, to: statusIds)
+        }
+    }
+
+    /// true: the drop was taken and the ticket is sent, or moved.
     @discardableResult
-    public func drop(_ dragged: [String], on target: BoardDropTarget) -> Bool {
-        guard target == .send, let key = dragged.first, let board = current, !busy.contains(key),
-              board.columns.contains(where: { tickets(in: $0).contains { $0.key == key } }) else { return false }
+    public func drop(_ texts: [String], on target: BoardDropTarget) -> Bool {
+        guard let key = texts.first else { return false }
+        if case .column(let statusIds) = target {
+            guard let dragged, dragged == (current?.id, key) else { return false }
+            return move(key, to: statusIds)
+        }
+        guard let board = current, !busy.contains(key), column(of: key) != nil else { return false }
         // Noted before anything is awaited: a second drop finds it.
         busy.insert(key)
         Task { await deliver(key, board: board.id) { try await $0.sendTicket(board: board.id, key: key, repoPath: nil, baseBranch: nil) } }
         return true
+    }
+
+    /// The column that a ticket which is not on its way to an agent stands in.
+    private func column(of key: String) -> BoardColumn? {
+        current?.columns.first { unsent(in: $0).contains { $0.key == key } }
+    }
+
+    private func canMove(_ key: String, to statusIds: [String]) -> Bool {
+        guard !busy.contains(key), let from = column(of: key) else { return false }
+        return moveTargets(from: from).contains { $0.statusIds == statusIds }
+    }
+
+    /// "Move to" of the tickets of a column. Empty when Core cannot move them.
+    public func moveTargets(from column: BoardColumn) -> [BoardColumn] {
+        guard movesSupported else { return [] }
+        return (current?.columns ?? []).filter { !$0.statusIds.isEmpty && $0.statusIds != column.statusIds }
+    }
+
+    /// The ticket is shown in the column it goes to, and Jira has not said yes yet.
+    public func isMoving(_ key: String) -> Bool { moves.contains { $0.key == key && $0.board == current?.id } }
+
+    /// Moves a ticket to the column with these statuses. false: it cannot go there.
+    @discardableResult
+    public func move(_ key: String, to statusIds: [String]) -> Bool {
+        guard let board = current?.id, canMove(key, to: statusIds) else { return false }
+        let move = BoardMove(board: board, key: key, to: statusIds)
+        busy.insert(key)
+        moves.append(move)
+        Task { await deliver(move, to: statusIds) }
+        return true
+    }
+
+    /// The status the owner chose; nil is "Cancel".
+    public func answer(_ question: BoardMoveQuestion, with status: BoardStatus?) {
+        guard let i = questions.firstIndex(of: question) else { return }
+        questions.remove(at: i)
+        guard let status else { return end(question.move) }
+        Task { await deliver(question.move, to: [status.id]) }
+    }
+
+    private func deliver(_ move: BoardMove, to statusIds: [String]) async {
+        guard let store, let answer = await store.run({ try await store.client.moveTicket(board: move.board, key: move.key, to: statusIds) }) else {
+            return end(move)
+        }
+        guard answer.moved else {
+            if answer.choose.isEmpty { end(move) } else { questions.append(BoardMoveQuestion(move: move, choose: answer.choose)) }
+            return
+        }
+        if let i = views.firstIndex(where: { $0.id == move.board }) {
+            views[i].place(move)
+            // A list asked before this answer can have the ticket in its old column.
+            staleUpTo = asked
+        }
+        end(move)
+        await load()
+    }
+
+    private func end(_ move: BoardMove) {
+        moves.removeAll { $0 == move }
+        busy.remove(move.key)
     }
 
     /// From the menu of a ticket, and with a repository after `needs_you`.

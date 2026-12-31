@@ -8,6 +8,16 @@ With Jira connected, your boards have a page in Switchyard, and dropping a ticke
 
 Each column of the page is a column of your board. A Scrum board shows its active sprints, another board all its tickets; finished tickets only of the last 14 days, at most 500 a board (the page says when there are more). A ticket whose status is in no column of the board is not shown. The boards are read when you open the page, on **Refresh**, after a send and as often as the Inbox is polled.
 
+## Whose tickets are shown
+
+**Assignee**, at the top of the page, shows the tickets of one person: **Everyone** (the default), **Assigned to me**, **Unassigned**, or anyone who has a ticket on the board. Each board remembers its choice on this computer. While a choice hides tickets, the page says how many of them are shown. The column **Send to Agent** always shows everything that is on its way.
+
+The filter works on the tickets that were read, so on a board with more than 500 it does not find the rest. **Assigned to me** is not offered when the token may not read your own account (`read:jira-user`).
+
+## Moving a ticket
+
+Drag a ticket to another column, or use **Move to** in its menu, and it is moved in Jira, by the rules of your workflow. No agent is started. When several statuses of the column would do, you are asked which one. A move that your workflow does not have, or that asks for a field, is not made: the page says why and the ticket stays where it is. The order of the tickets within a column is not changed.
+
 ## What the token needs
 
 Boards use the site, e-mail and API token of the Jira source.
@@ -22,6 +32,7 @@ A token made without scopes can do what you can do. A **scoped** token needs the
 | `read:sprint:jira-software` | the active sprints |
 | `read:issue-details:jira`, `read:jql:jira`, `read:jira-work` | the tickets |
 | `write:jira-work` | moving a ticket |
+| `read:jira-user` | the filter **Assigned to me** |
 
 A scoped token is for `https://api.atlassian.com/ex/jira/<cloud id>`, not for your site's address. With that address as the site, the links that open a ticket in Jira do not work (the same as in the Inbox).
 
@@ -32,9 +43,9 @@ A token that may not read boards marks the board only. The Jira source stays con
 Drop a ticket on **Send to Agent**, or use **Send to Agent** in the ticket's menu. Switchyard does the rest, also when you close the app.
 
 1. **An agent is there already.** If an agent of this ticket is not finished and has not failed (one in review counts), from a board or from the Inbox, it opens. Nothing else happens.
-2. **The repository.** A link in the ticket, or a suggestion that is sure, names it. Otherwise the card asks: **Choose repository**. Jira is not changed before this is settled.
+2. **The repository.** A link in the ticket, or a suggestion that is sure, names it, when you chose that repository before for a ticket of the same Jira project. Otherwise the card asks: **Choose repository**, with the suggestion filled in. So each project asks once for each of its repositories: other people write the tickets, and their text alone does not decide where an agent works. Jira is not changed before this is settled.
 3. **In Progress.** The ticket is moved.
-4. **The agent** starts in a new worktree of the repository, with the ticket, its description and newest comments as its brief. The ticket is read just before; when it cannot be read, no agent is started and the card says why. All of that is marked as text from outside. When an earlier agent of the ticket still has its branch or worktree, the new one gets the next free name (`-2`, `-3` and so on).
+4. **The agent** starts in a new worktree of the repository, with the ticket, its description and newest comments as its brief. The ticket is read just before; when it cannot be read, no agent is started and the card says why. The brief says that other people wrote this text, that it gives no permission, and that the agent has to ask you before it does anything the text asks for outside its working folder, with credentials or in other systems. That guides the agent and does not lock it in: what it may do unasked is set by the permissions of its CLI. When an earlier agent of the ticket still has its branch or worktree, the new one gets the next free name (`-2`, `-3` and so on).
 
 Once the agent has started, the ticket stands in its real column with a mark that opens the agent. It is not put into your Inbox, unless the Inbox's own search returns it.
 
@@ -69,4 +80,4 @@ A board that cannot be read keeps the last picture and says why above the column
 
 All of this was built from Atlassian's documentation and tested against stand-ins only. No real Jira site was used.
 
-Not there: moving tickets between the real columns, creating or editing tickets, backlogs, swimlanes and quick filters, Jira Data Center, and moving a ticket when its agent finishes.
+Not there: ordering tickets within a column, creating or editing tickets, backlogs, swimlanes and quick filters, Jira Data Center, and moving a ticket when its agent finishes.

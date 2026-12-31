@@ -7,10 +7,13 @@
 #include "client/wire.h"
 
 namespace {
-QJsonObject ticket(const QString &key, const QString &title, const QString &status, const QString &session = {})
+/// An empty name: nobody has the ticket.
+QJsonObject ticket(const QString &key, const QString &title, const QString &status, const QString &session = {},
+                   const QString &assignee = "Bo Example", const QString &account = "acc-bo")
 {
     QJsonObject t{{"key", key}, {"title", title}, {"url", "https://example.atlassian.net/browse/" + key},
-                  {"status", status}, {"type_label", "Task"}, {"priority", "High"}, {"assignee", "Bo Example"}};
+                  {"status", status}, {"type_label", "Task"}, {"priority", "High"}};
+    if (!assignee.isEmpty()) t.insert("assignee", assignee), t.insert("assignee_id", account);
     if (!session.isEmpty()) t.insert("session_id", session);
     return t;
 }
@@ -68,6 +71,16 @@ void FakeDaemon::installBoards()
         if (!there) setSend(quint64(p.value("board_id").toDouble()), key, send);
         return FakeReply::ok(send);
     });
+    handle("boards.move", [this, unknown](const QJsonObject &p) {
+        if (!capabilities.contains("board_moves")) return unknown();
+        boardCalls << qMakePair(QStringLiteral("boards.move"), p);
+        if (boardMoveDeferred) return FakeReply::defer();
+        if (!boardMoveProblem.isEmpty()) return FakeReply::error(-32005, boardMoveProblem);
+        if (!boardMoveChoose.isEmpty())
+            return FakeReply::ok(QJsonObject{{"moved", false}, {"choose", std::exchange(boardMoveChoose, {})}});
+        moveTicket(quint64(p.value("board_id").toDouble()), p.value("key").toString(), p.value("to").toArray().first().toString());
+        return FakeReply::ok(QJsonObject{{"moved", true}, {"choose", QJsonArray()}});
+    });
     handle("boards.retry", [this, sendOf](const QJsonObject &p) {
         boardCalls << qMakePair(QStringLiteral("boards.retry"), p);
         const QString key = p.value("key").toString();
@@ -86,11 +99,11 @@ void FakeDaemon::seedBoards()
 {
     const QString now = QDateTime::currentDateTimeUtc().addSecs(-65).toString(Qt::ISODate);
     boardViews = {
-        {{"id", 7}, {"name", "Platform board"}, {"kind", "scrum"}, {"sprint", "Sprint 41"}, {"read_at", now}, {"more", false},
+        {{"id", 7}, {"name", "Platform board"}, {"kind", "scrum"}, {"sprint", "Sprint 41"}, {"read_at", now}, {"more", false}, {"me", "acc-ada"},
          {"sends", QJsonArray()},
-         {"columns", QJsonArray{column("To Do", "1", {ticket("FIX-1", "Fix <b>login</b>", "To Do"), ticket("FIX-2", "Rotate keys", "To Do")}),
+         {"columns", QJsonArray{column("To Do", "1", {ticket("FIX-1", "Fix <b>login</b>", "To Do"), ticket("FIX-2", "Rotate keys", "To Do", {}, "Ada Example", "acc-ada")}),
                                 column("In Progress", "3", {ticket("FIX-3", "Renew the certificate", "In Progress", "s1")}),
-                                column("Done", "5", {ticket("FIX-4", "Write the notes", "Done")})}}},
+                                column("Done", "5", {ticket("FIX-4", "Write the notes", "Done", {}, {}, {})})}}},
         {{"id", 8}, {"name", "Web board"}, {"kind", "kanban"}, {"read_at", now}, {"more", true}, {"sends", QJsonArray()},
          {"problem", "Jira cannot be reached"},
          {"columns", QJsonArray{column("Selected", "1", {ticket("WEB-1", "New front page", "Selected")})}}},
@@ -111,6 +124,34 @@ void FakeDaemon::setSend(quint64 board, const QString &key, const QJsonObject &s
             if (s.toObject().value("key").toString() != key) sends << s;
         if (!send.isEmpty()) sends << send;
         view.insert("sends", sends);
+    }
+    boardsChanged(board);
+}
+
+void FakeDaemon::moveTicket(quint64 board, const QString &key, const QString &status)
+{
+    for (QJsonObject &view : boardViews) {
+        if (quint64(view.value("id").toDouble()) != board) continue;
+        QJsonObject moved;
+        QJsonArray columns;
+        for (const auto &value : view.value("columns").toArray()) {
+            QJsonObject column = value.toObject();
+            QJsonArray tickets;
+            for (const auto &t : column.value("tickets").toArray())
+                if (t.toObject().value("key").toString() == key) moved = t.toObject();
+                else tickets << t;
+            column.insert("tickets", tickets);
+            columns << column;
+        }
+        for (int i = 0; i < columns.size(); ++i) {
+            QJsonObject column = columns.at(i).toObject();
+            if (moved.isEmpty() || !column.value("status_ids").toArray().contains(status)) continue;
+            QJsonArray tickets = column.value("tickets").toArray();
+            tickets << moved;
+            column.insert("tickets", tickets);
+            columns[i] = column;
+        }
+        view.insert("columns", columns);
     }
     boardsChanged(board);
 }

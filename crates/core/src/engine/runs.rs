@@ -1067,6 +1067,9 @@ impl Engine {
     async fn runs_claim(&self, conn: &Conn, p: ClaimRun) -> ApiResult {
         let id = p.session_id.clone();
         self.session(&id)?;
+        if p.take_over {
+            self.not_of_another_run(&id)?;
+        }
         let result = self.claim(conn, p).await;
         if result.is_err() {
             let terminal = {

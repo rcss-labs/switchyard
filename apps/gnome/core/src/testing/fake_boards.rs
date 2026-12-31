@@ -16,18 +16,25 @@ pub struct FakeBoards {
     pub statuses_error: Option<String>,
     /// The session of the agent that the next sent ticket has already.
     pub existing_agent: Option<String>,
+    /// The Core also has `board_moves`.
+    pub moves: bool,
+    /// `boards.move` asks for one of these until it is called with exactly one of them.
+    pub move_choose: Vec<BoardStatus>,
+    /// `boards.move` is refused with these words.
+    pub move_refusal: Option<String>,
 }
 
 /// A Core with `jira_boards` and two chosen boards.
 pub fn enable_boards(data: &mut FakeData) {
-    let ticket = |key: &str, title: &str, status: &str| BoardTicket {
+    let ticket = |key: &str, title: &str, status: &str, who: Option<(&str, &str)>| BoardTicket {
         key: key.into(),
         title: title.into(),
         url: format!("https://jira.example.com/browse/{key}"),
         status: status.into(),
         type_label: "Bug".into(),
         priority: Some("High".into()),
-        assignee: Some("Bo Example".into()),
+        assignee: who.map(|(_, name)| name.into()),
+        assignee_id: who.map(|(id, _)| id.into()),
         session_id: None,
     };
     let column = |name: &str, tickets: Vec<BoardTicket>| BoardColumn {
@@ -42,10 +49,13 @@ pub fn enable_boards(data: &mut FakeData) {
         sprint: Some(format!("Sprint {id}")),
         columns,
         sends: vec![],
+        me: Some("acc-me".into()),
         read_at: Some(chrono::Utc::now()),
         problem: None,
         more: false,
     };
+    let bo = Some(("acc-bo", "Bo Example"));
+    let me = Some(("acc-me", "Sam Sample"));
     let views = vec![
         view(
             1,
@@ -54,17 +64,20 @@ pub fn enable_boards(data: &mut FakeData) {
                 column(
                     "To Do",
                     vec![
-                        ticket("FIX-1", "Fix <b>login</b> & more", "To Do"),
-                        ticket("FIX-2", "Rotate keys", "To Do"),
+                        ticket("FIX-1", "Fix <b>login</b> & more", "To Do", bo),
+                        ticket("FIX-2", "Rotate keys", "To Do", me),
                     ],
                 ),
-                column("Done", vec![ticket("FIX-3", "Old work", "Done")]),
+                column("Done", vec![ticket("FIX-3", "Old work", "Done", None)]),
             ],
         ),
         view(
             2,
             "Web board",
-            vec![column("To Do", vec![ticket("WEB-1", "New page", "To Do")])],
+            vec![column(
+                "To Do",
+                vec![ticket("WEB-1", "New page", "To Do", bo)],
+            )],
         ),
     ];
     data.settings.jira_base_url = "https://jira.example.com".into();
@@ -95,6 +108,9 @@ pub fn enable_boards(data: &mut FakeData) {
         }],
         existing_agent: None,
         statuses_error: None,
+        moves: false,
+        move_choose: vec![],
+        move_refusal: None,
     });
 }
 
@@ -169,6 +185,22 @@ pub(super) fn answer(
             }
             events.push(Event::BoardsChanged { id: board });
             Ok(json!({}))
+        }
+        method::BOARDS_MOVE => {
+            if let Some(words) = &fake.move_refusal {
+                return Some(Err((error_code::CONFLICT, words.clone())));
+            }
+            let to: Vec<String> = serde_json::from_value(params["to"].clone()).unwrap_or_default();
+            let chosen = to.len() == 1 && fake.move_choose.iter().any(|s| s.id == to[0]);
+            if !fake.move_choose.is_empty() && !chosen {
+                return Some(Ok(json!({"moved": false, "choose": fake.move_choose})));
+            }
+            let Some(view) = fake.views.iter_mut().find(|v| v.id == board) else {
+                return Some(missing());
+            };
+            crate::boards::move_in(view, key, &to);
+            events.push(Event::BoardsChanged { id: board });
+            Ok(json!({"moved": true, "choose": []}))
         }
         _ => return None,
     })

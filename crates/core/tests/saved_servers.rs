@@ -753,6 +753,202 @@ async fn a_password_that_was_being_read_does_not_go_out_after_its_grant() {
     assert_eq!(given, Err(UNKNOWN));
 }
 
+/// Not a test: a program that leaves the process that started it, sends the line in `LEFT_ASKS`
+/// to Core and writes the answer. macOS hides the environment of its own programs, not of this.
+#[test]
+#[ignore = "started by the test of a detached agent"]
+fn left_and_asks() {
+    use std::io::{BufRead, BufReader, Write};
+    let Ok(line) = std::env::var("LEFT_ASKS") else {
+        return;
+    };
+    let parent = std::env::var("LEFT_PARENT").unwrap();
+    // SAFETY: a plain system call.
+    unsafe { libc::setsid() };
+    while std::os::unix::process::parent_id().to_string() == parent {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let socket = std::env::var("SWITCHYARD_SOCKET").unwrap();
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    writeln!(stream, "{line}").unwrap();
+    let mut answer = String::new();
+    BufReader::new(stream).read_line(&mut answer).unwrap();
+    std::fs::write(std::env::var("LEFT_ANSWER").unwrap(), answer).unwrap();
+}
+
+/// What a program gets that an agent of `session` started and that has left its run.
+async fn asked_by_one_that_left(w: &World, session: &str, method: &str, params: &Value) -> Value {
+    let file = w.rig.root.join(format!("left-{}", attempt()));
+    let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let status = std::process::Command::new("sh")
+        .args([
+            "-c",
+            r#"LEFT_PARENT=$$ "$1" --ignored --exact left_and_asks >/dev/null 2>&1 &"#,
+            "sh",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .env("LEFT_ASKS", line.to_string())
+        .env("LEFT_ANSWER", &file)
+        .env("SWITCHYARD_SESSION_ID", session)
+        .env("SWITCHYARD_SOCKET", &w.rig.cfg.socket_path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let answer = || std::fs::read_to_string(&file).unwrap_or_default();
+    until("the answer", || answer().ends_with('\n')).await;
+    serde_json::from_str(&answer()).unwrap()
+}
+
+/// The run of another agent, in a process of its own: it claims `session` and then sends each
+/// line it reads, itself or, after `below `, from a process below it.
+struct OtherRun(
+    std::process::Child,
+    std::io::BufReader<std::process::ChildStdout>,
+);
+
+impl OtherRun {
+    fn start(w: &World, session: &str) -> OtherRun {
+        const RUN: &str = r#"
+            sub ask { my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die "no socket: $!";
+                $s->print("$_[0]\n"); $s->flush; return ($s, scalar <$s>); }
+            $| = 1;
+            my ($run, $claimed) = ask($ARGV[1]);
+            print $claimed;
+            while (my $line = <STDIN>) {
+                chomp $line;
+                if ($line =~ s/^below //) {
+                    my $pid = fork;
+                    if (!$pid) { print +(ask($line))[1]; exit 0; }
+                    waitpid $pid, 0;
+                } else { print +(ask($line))[1]; }
+            }"#;
+        let claim = json!({"jsonrpc": "2.0", "id": 1, "method": "runs.claim",
+            "params": {"session_id": session}});
+        let mut child = std::process::Command::new("perl")
+            .args(["-MIO::Socket::UNIX", "-e", RUN])
+            .arg(&w.rig.cfg.socket_path)
+            .arg(claim.to_string())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut run = OtherRun(child, out);
+        let claimed = run.answer();
+        assert!(claimed.get("error").is_none(), "{claimed}");
+        run
+    }
+
+    fn answer(&mut self) -> Value {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut self.1, &mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+    }
+
+    fn asks(&mut self, how: &str, method: &str, params: &Value) -> Value {
+        let line = json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params});
+        std::io::Write::write_all(
+            self.0.stdin.as_mut().unwrap(),
+            format!("{how}{line}\n").as_bytes(),
+        )
+        .unwrap();
+        self.answer()
+    }
+}
+
+impl Drop for OtherRun {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_agents_own_run_speaks_for_a_lent_connection() {
+    const REFUSED: i64 = error_code::CALLER_REFUSED;
+    let mut w = world().await;
+    let id = w.trusted("db1").await;
+    // Started first: this process holds the run of `session`, and would start it as its agent.
+    let other_id = id_of(&w.rig.scratch(json!({})).await);
+    let mut other = OtherRun::start(&w, &other_id);
+    let session = w.agent().await;
+    w.lend(&session, &[&id]);
+    let idle = id_of(&w.rig.scratch(json!({})).await);
+    w.lend(&idle, &[&id]);
+    let before = w.saved(&id).await;
+    let of = |session: &str, extra: Value| {
+        let of = json!({"session_id": session, "id": id, "revision": before["revision"],
+            "attempt": attempt()});
+        with(of, extra)
+    };
+    let key = |key: &str| json!({"asked": "db1.internal", "key_type": "ssh-ed25519", "key": key});
+    let outside = std::os::unix::process::parent_id();
+    for (method, extra) in [
+        ("servers.host_key", key(KEY_B)),
+        ("servers.result", json!({"outcome": "unreachable"})),
+        ("servers.secret", json!({"prompt": "password:"})),
+    ] {
+        let params = of(&session, extra.clone());
+        for how in ["", "below "] {
+            let said = other.asks(how, method, &params);
+            assert_eq!(said["error"]["code"], REFUSED, "{method} {how}: {said}");
+        }
+        // One of no run, one that the system did not name, and one for an agent without a run.
+        let idle = of(&idle, extra);
+        let core = std::process::id();
+        for (pid, params) in [
+            (Some(outside), &params),
+            (None, &params),
+            (Some(core), &idle),
+        ] {
+            let call = Call::parse(method, params).unwrap();
+            let engine = w.engine();
+            let refused = peer::serve(pid, engine.call(&Scope::Local, call)).await;
+            assert_eq!(refused.unwrap_err().code, REFUSED, "{method} {pid:?}");
+        }
+        assert_eq!(w.saved(&id).await, before, "{method}");
+    }
+    // Nor does one become the agent's run by claiming it, which would also give the caller all
+    // that the agent is started with. For its own agent it gets the usual answer.
+    let claim = |session: &str| json!({"session_id": session, "take_over": true});
+    let said = other.asks("below ", "runs.claim", &claim(&session));
+    assert_eq!(said["error"]["code"], REFUSED, "{said}");
+    let own = json!({"session_id": other_id});
+    let said = other.asks("below ", "runs.claim", &own);
+    assert_eq!(said["error"]["code"], CONFLICT, "{said}");
+    // An app that an agent started still starts the others.
+    let third = json!({"session_id": id_of(&w.rig.scratch(json!({})).await)});
+    let said = other.asks("below ", "runs.claim", &third);
+    assert!(said["result"]["argv"].is_array(), "{said}");
+
+    // What the agent itself starts is heard, also after it has left the run.
+    let shown = of(&session, key(KEY_A));
+    let said = w.asked_by_an_agent("servers.host_key", shown.clone()).await;
+    assert!(said["result"]["lines"].is_array(), "{said}");
+    let shown = of(&session, key(KEY_B));
+    let said = asked_by_one_that_left(&w, &session, "servers.host_key", &shown).await;
+    assert!(said["result"]["lines"].is_array(), "{said}");
+    assert_eq!(w.saved(&id).await["host_key"]["state"], "changed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_cores_own_check_speaks_for_the_book() {
+    let mut w = world().await;
+    let id = w.trusted("db1").await;
+    let client = w.trying(&id).await;
+    let before = w.saved(&id).await;
+    let params = json!({"session_id": BOOK, "id": id, "revision": before["revision"],
+        "attempt": attempt(), "asked": "db1.internal", "key_type": "ssh-ed25519", "key": KEY_B});
+    let call = Call::parse("servers.host_key", &params).unwrap();
+    let engine = w.engine();
+    let outside = Some(std::os::unix::process::parent_id());
+    let refused = peer::serve(outside, engine.call(&Scope::Local, call)).await;
+    assert_eq!(refused.unwrap_err().code, UNKNOWN);
+    assert_eq!(w.saved(&id).await, before);
+    assert_eq!(w.login(BOOK, &id).await, Ok(PASSWORD.into()));
+    w.let_go(client).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_changed_connection_is_used_at_once() {
     let mut w = world().await;

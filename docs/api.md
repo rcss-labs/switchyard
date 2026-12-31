@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `saved_servers`: see "Saved connections"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `engine_switch`: see "Switching the engine"; `launcher`: see "Desktop search"; `jira_boards`: see "Jira boards") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `saved_servers`: see "Saved connections"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `engine_switch`: see "Switching the engine"; `launcher`: see "Desktop search"; `jira_boards`, `board_moves`: see "Jira boards") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -328,8 +328,9 @@ If Core finds at a start that it cannot read what it kept of AWS, the entry is `
 - **`inbox.list`** leaves `detail` out except `type_label`, `chips` and `digest`.
 - **`inbox.open`** marks the item seen (`inbox_changed` only if it was not), reads it from Jira or GitHub (limit 15 s), stores and answers it. When the source does not answer, the answer is the stored item with `detail_error`, a sentence, next to its fields. A Slack item is answered as stored; nothing is fetched. A part the token may not read is a `note` in its section.
 - **`inbox.digest`** reads a Slack conversation again and has it summarized again: `digest.state` becomes `working` and the answer comes at once. `inbox_changed` follows when the summary is ready or failed.
+- **Finished tickets.** The Inbox does not list a Jira ticket whose status is of the category "done", or is called Done, Cancelled or Canceled, also when a session works on it; the session stays. The usual query does not return finished tickets, so after each poll Core asks Jira for the status of the listed tickets that the poll did not return. When it cannot, they stay. A ticket that is opened again and returned by a poll is listed again.
 - **Polls** keep what was read whole and update `type_label` and `chips` when the item changed. The first poll after an update that words texts differently marks nothing as unseen unless the item changed at its source.
-- **The brief** of a session holds the facts and all sections. A Jira or GitHub item not read since its last change is read first, for at most 10 s.
+- **The brief** of a session holds the facts and all sections in a fence. Before the fence it says that other people wrote the text and that it gives no permission; so does the first message to an agent on a Jira, GitHub or Slack item. Nothing enforces it. A Jira or GitHub item not read since its last change is read first, for at most 10 s.
 
 Of Slack, only messages the owner marked with the trigger emoji are listed (`status` `reacted`), and whatever a session works on. The first successful poll of an account and emoji lists nothing: it remembers what is marked, and later polls bring in what was marked since, however old the message is. A message whose mark was gone at one poll and is there at a later one comes back, also when it was dismissed. Stored mentions and saved items of an earlier version are deleted after the first successful Slack poll, unless a session works on them; one the owner also marked stays, with its flags. The settings `slack_mentions`, `slack_saved`, `slack_reactions` and `slack_mention_days` are gone; stored or sent, they are ignored.
 
@@ -414,22 +415,24 @@ Capability `jira_boards`. The setting `jira_boards` is `[{id, name, in_progress?
 | `boards.send` | `{board_id, key, repo_path?, base_branch?}` | `BoardSend` |
 | `boards.retry` | `{board_id, key}` | `BoardSend` |
 | `boards.remove` | `{board_id, key}` | `{}` |
+| `boards.move` | `{board_id, key, to: string[]}` | `{moved, choose: [{id, name}]}` (capability `board_moves`) |
 
-`BoardView`: `{id, name, kind, sprint?, columns: [{name, status_ids: string[], tickets: BoardTicket[]}], sends: BoardSend[], read_at?, problem?, more}`. `kind` is `scrum`, `kanban` or `simple` (empty before the first read). `sprint` names the active sprints. `more`: the board has more tickets than are shown (at most 500; finished ones only of the last 14 days). `sends` are the tickets that are on their way or have a problem: the column "Send to Agent". Those of a board that is no longer chosen are in the first board's.
+`BoardView`: `{id, name, kind, sprint?, me?, columns: [{name, status_ids: string[], tickets: BoardTicket[]}], sends: BoardSend[], read_at?, problem?, more}`. `kind` is `scrum`, `kanban` or `simple` (empty before the first read). `sprint` names the active sprints. `me` is the account of the login, to compare with `assignee_id`; absent when the token may not read it, or from an older Core. `more`: the board has more tickets than are shown (at most 500; finished ones only of the last 14 days). `sends` are the tickets that are on their way or have a problem: the column "Send to Agent". Those of a board that is no longer chosen are in the first board's.
 
-`BoardTicket`: `{key, title, url, status, type_label, priority?, assignee?, session_id?}`. `status` is the status's name. `session_id` is the agent of the ticket, from a board or from the Inbox: a session that is neither `done` nor `failed`. It is worked out at each answer. Every text of a ticket comes from outside.
+`BoardTicket`: `{key, title, url, status, type_label, priority?, assignee?, assignee_id?, session_id?}`. `status` is the status's name. `assignee` is the name to show and `assignee_id` the account; both are absent for a ticket of nobody. `session_id` is the agent of the ticket, from a board or from the Inbox: a session that is neither `done` nor `failed`. It is worked out at each answer. Every text of a ticket comes from outside.
 
 `BoardSend`: `{key, title, step, state, problem?, session_id?, suggestion?}`. `step` is `repository`, `move` or `start`; `state` is `running`, `needs_you`, `failed` or `started`; `suggestion` is a `WorkspaceSuggestion` (see "Suggested repository"), with `needs_you`.
 
 - **Reading.** `boards.list` answers at once with what is known. It has a board read behind the answer when it was never read (`read_at` is absent then) or was read more than 30 s ago; boards are also read on `boards.refresh`, after a move, and every `poll_interval_seconds`. They are kept in memory. A failed read keeps the older picture, sets `problem` and never marks the Jira connector: a scoped token may lack the right to read boards while the Inbox works. `boards_changed {id}` follows every read and every step of a send; a client then calls `boards.list`.
 - **`boards.send`** answers at once; what follows comes by the event. A ticket that has an agent answers `started` with its `session_id`, and nothing else happens. A second send of a ticket that is on its way answers where it is. One agent at most is made.
-- **The steps.** `repository`: `repo_path` when it was sent; else what `workspace.suggest` is sure of (`method: link` or `confidence: high`); else `needs_you`, and Jira is not touched. The owner's choice is sent with `boards.send` again. `move`: the move to In Progress, see below. `start`: the ticket is read whole (when that fails, the step fails), then `sessions.create` with the ticket's item and a new worktree of the repository, on the branch the Inbox would take; when that branch or its folder is there already (an earlier agent of the ticket), with `-2`, `-3` ... behind it. A retry keeps the name. A send that started is no longer in `sends`. When the session fails before its agent ever ran, at once or later, it is back with `step: start`, `failed` and the reason.
+- **The steps.** `repository`: `repo_path` when it was sent; else what `workspace.suggest` is sure of (`method: link` or `confidence: high`), if the owner chose that repository before for the same Jira site and project (the key before its last `-`); else `needs_you` with the suggestion, and Jira is not touched. The owner's choice is sent with `boards.send` again; a `repo_path` of a send that goes on is what counts as chosen, a repository that was taken from a suggestion does not. `move`: the move to In Progress, see below. `start`: the ticket is read whole (when that fails, the step fails), then `sessions.create` with the ticket's item and a new worktree of the repository, on the branch the Inbox would take; when that branch or its folder is there already (an earlier agent of the ticket), with `-2`, `-3` ... behind it. A retry keeps the name. A send that started is no longer in `sends`. When the session fails before its agent ever ran, at once or later, it is back with `step: start`, `failed` and the reason.
 - **In Progress.** With `in_progress`: the move whose target is that status. Without it: a ticket whose status has the category `indeterminate` is left where it is; else the one move into that category, of several targets the one called "In Progress". When the owner has to choose, `problem` is exactly "Choose what In Progress means for this board" and apps offer that setting. A move that asks for a field is not made.
 - **`boards.retry`** begins again at the failed step: a ticket that was moved is not moved again, and a session that was made is retried, not doubled. `boards.send` of a failed ticket does the same; with another `repo_path` a new session is made.
 - **`boards.remove`** takes the ticket out of `sends` and changes nothing in Jira and no session. -32005 while the ticket is on its way.
+- **`boards.move`** moves a ticket to another column and starts no agent. `to` holds status ids of one column: all of them for a drop on the column, one after the owner chose. Core makes the move that leads to one of them, answers `moved: true` and shows the ticket there at once; a ticket that stands in one of them already is left. When moves lead to several of them it changes nothing and answers `moved: false` with these in `choose`: ask the owner and call again with that id. It ends within 25 seconds. -32005 with a sentence when the workflow has no such move, Jira asks for a field, Jira refuses or does not answer, or the ticket is on its way to an agent. The board is read again after a move and after an error.
 - **After a stop of Core** a ticket that was being moved goes on if Jira says that it is in progress; every other one that was on its way shows as `failed` at its step, or follows the session that was made.
 - **The Inbox** does not list, count or suggest the item that Core stores for a ticket sent from a board, until its own search returns the ticket. An item that was there is used as it is.
-- **Local only.** A process of an agent is refused `boards.send`, `boards.retry` and `boards.remove` (-32014): agents open agents with `yard new`.
+- **Local only.** A process of an agent is refused `boards.send`, `boards.retry`, `boards.remove` and `boards.move` (-32014): agents open agents with `yard new`.
 
 ## Templates
 
@@ -1154,10 +1157,12 @@ Everything is as for a server or a database of an agent (above) except:
 - **Protocols.** `protocols` is `["ssh"]`: an agent cannot work with RDP, so it is refused (-32602, field `protocol`). `database_protocols` and `database_howto` are always there. `computer` is "this computer", `usable` is true, and there is no `note`, `update_command` or `rdp_program`.
 - **At most 100** (-32005), and no two with one name: -32005 "There is already a saved connection named NAME." with `data: {field: "name"}`. The same when an agent that was lent the connection has a server of its own with the new name. `through` names another saved connection.
 - **The password stays** until the connection is deleted or `forget_secret` is sent; no end of an agent and no start of Core deletes it. Its key store entries are `saved.ID.PART`.
-- **`saved_servers.try` needs no agent.** Core starts `yard connect NAME --check` on its own computer with `saved` where a session id goes. Only while a try runs do `servers.list`, `servers.secret`, `servers.host_key` and `servers.result` answer for the session id `saved`, and only about the connection that is tried and the server it goes through. At any other time, for a process of an agent, and over a host's link, `saved` is an unknown session (-32001).
+- **`saved_servers.try` needs no agent.** Core starts `yard connect NAME --check` on its own computer with `saved` where a session id goes. Only while a try runs do `servers.list`, `servers.secret`, `servers.host_key` and `servers.result` answer for the session id `saved`, only to a process that Core started, and only about the connection that is tried and the server it goes through. At any other time, for any other process, and over a host's link, `saved` is an unknown session (-32001).
 - **Only the owner.** Every `saved_servers.*` call of an agent's process is refused (-32014), `list` and `try` too. Over a host's link they are unknown (-32601).
 
 **Lent to an agent.** `servers.list` of a session holds its own servers and, after them, the saved ones lent to it, those with `saved: true`. An app shows no "Edit", "Remove", "Try" or "Accept" on such a row: `servers.save`, `servers.remove`, `servers.accept_key` and `servers.try` refuse it with -32005 "This connection is saved in Settings. Change it there." What the agent's connection finds (a key that changed, a refused login, that it worked) is written to the saved connection and sends `saved_servers_changed`; a change in Settings is used by the agent at once and sends `servers_changed` for it. The limit of 20 counts an agent's own servers only. An own server cannot have the name of a lent one. A connection that is deleted is gone for every agent it was lent to. When an agent becomes `done` or is removed it loses what it was lent, and nothing of the saved connection changes.
+
+`servers.host_key`, `servers.secret` and `servers.result` about a lent connection are taken only from the live run of the session they name: its `yard run`, what is below it, and what left it and still has its `SWITCHYARD_SESSION_ID` and `SWITCHYARD_SOCKET`. Anyone else gets -32014, also a process of no run, one that the system does not name, and everyone while the session has no run. The saved connection then stays as it is. The two variables are no secret: a program outside every run that sets them itself is not told apart.
 
 No method lends a connection: an agent could then lend itself some. Core does it for the runs of a routine.
 
@@ -1680,7 +1685,7 @@ Design and reasons: `docs/direct-terminal.md`. This section is the contract. Cor
 
 ### Methods
 
-`runs.claim {session_id, take_over?: false, client_id?}` returns a `Launch` and makes the calling connection the run's connection. `client_id` is the id given to `terminals.register`; absent for a terminal that is not a client's. A launch can be claimed once: the offer is consumed. When nothing is offered yet and the agent may run, Core builds the launch for the claim: this is how a client starts an agent that Core does not bring back by itself. The answer can take up to 45 s. With `take_over: true` and a live run, Core stops that run correctly (its `yard run` reports `cause: stopped`), then offers and returns a resume. Errors: -32001 unknown session; -32005 nothing is offered (the message says why: not started, finished), or a live run exists and `take_over` is not set (the message names who holds it); -32602 bad params.
+`runs.claim {session_id, take_over?: false, client_id?}` returns a `Launch` and makes the calling connection the run's connection. `client_id` is the id given to `terminals.register`; absent for a terminal that is not a client's. A launch can be claimed once: the offer is consumed. When nothing is offered yet and the agent may run, Core builds the launch for the claim: this is how a client starts an agent that Core does not bring back by itself. The answer can take up to 45 s. With `take_over: true` and a live run, Core stops that run correctly (its `yard run` reports `cause: stopped`), then offers and returns a resume. Errors: -32001 unknown session; -32005 nothing is offered (the message says why: not started, finished), or a live run exists and `take_over` is not set (the message names who holds it); -32014 `take_over` is set and the caller is a process below the run of another agent; -32602 bad params.
 
 `runs.started {run_id, pid, pgid, process_start_time}` on the run's connection. `process_start_time` is the start time of `pid` in Unix microseconds, as the machine screen reports it; the same pid with a start time that differs by 2 s or more is another process. Errors: -32001 unknown `run_id`; -32005 the run was superseded.
 
@@ -2042,17 +2047,31 @@ event routines_changed {}
   that is deleted, has no accepted key, holds back a refused login, lacks its password or lacks the
   server it goes through gives no agent, and a run `needs_you` whose `reason` names it. With
   connections a routine runs on this computer only.
-- The agent of a run is lent them before its launch is offered. The next run, and deleting the
-  routine, take them from the agents of earlier runs (see "Saved connections").
+- With connections and `workspace.kind: "own"`, a run is also `needs_you` when what the tools read in
+  that folder differs from what the owner accepted: `.claude`, `.codex` and `.agents` with all in
+  them, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `AGENTS.override.md`. `reason`
+  names up to three of the files. `run_now` accepts exactly what the last such run told of; when
+  they changed again, that run is `needs_you` too. Links are compared by where they lead and never
+  followed. More than 1000 files or 64 MB is always `needs_you`. The accepted hashes are in
+  `routines.json` (`tool_settings`, `tool_settings_told`) and in no answer.
+- The agent of a run is lent them before its launch is offered. The next run, `enable` with
+  `on: false` and `delete` take them from the agents of earlier runs (see "Saved connections").
+  `save` and `approve` of an approved routine take from those agents the connections that are no
+  longer in it, and a database whose `through` is no longer in it; what is added is lent to the
+  next run only. The access ends before the change is written, and when it cannot be ended the call
+  fails and changes nothing in the routine. A `once` that is over takes nothing away.
 - `routines.connections` gives id, name and `kind` (the protocol) of every saved connection, to
   agents too. `propose` refuses an id that is not among them.
 - A host's link relays no `routines.*` method.
 - A name is one line without control characters.
 - `propose` also refuses (-32602, naming the field and the character) a name, prompt, repository,
-  branch or folder with characters that cannot be seen: U+00AD, U+180E, U+200B, U+2028 to U+202E,
-  U+2060 to U+2064, U+2066 to U+2069, U+FEFF, U+FFF9 to U+FFFB, U+E0000 to U+E007F, U+E0100 to
-  U+E01EF and control characters (in a prompt, newline, carriage return and tab are allowed).
-  U+200C to U+200F are allowed. What the owner saves is not held to this.
+  branch or folder with characters that cannot be seen: control characters (in a prompt, newline,
+  carriage return and tab are allowed), U+2028, U+2029, U+FFF9 to U+FFFB, and Unicode's
+  `Default_Ignorable_Code_Point`: U+00AD, U+034F, U+115F, U+1160, U+17B4, U+17B5, U+180B to
+  U+180F, U+200B, U+202A to U+202E, U+2060 to U+206F, U+3164, U+FE00 to U+FE0E, U+FEFF, U+FFA0,
+  U+FFF0 to U+FFF8, U+1BCA0 to U+1BCA3, U+1D173 to U+1D17A and U+E0000 to U+E0FFF. Of these
+  U+200C to U+200F, U+061C and U+FE0F are allowed: joined emoji, Persian and right-to-left text
+  need them. What the owner saves is not held to this.
 - `routines.problem` has `problem`, a sentence with the path of the file, when `routines.json`
   could not be read at this start of Core; a file that was set aside is kept beside it as
   `routines.json.bad`.

@@ -269,6 +269,7 @@ AppController::AppController(QObject *parent)
         m_tunnels.setSupported(m_client.hasCapability(QStringLiteral("tunnels")));
         m_logReader.setSupported(m_client.hasCapability(QStringLiteral("logs")));
         m_boards.setSupported(m_client.hasCapability(QStringLiteral("jira_boards")));
+        m_boards.setMoves(m_client.hasCapability(QStringLiteral("board_moves")));
         if (!m_boards.supported() && m_section == QLatin1String("boards")) setSection(QStringLiteral("inbox"));
         if ((m_section == QLatin1String("timeline") && !m_timeline.supported()) || (m_section == QLatin1String("logs") && !m_logReader.supported()))
             setSection(QStringLiteral("inbox"));
@@ -1314,6 +1315,8 @@ void AppController::setViewState(ViewState *state)
     m_sidebarWidth = m_view->sidebarWidth();
     m_toolsOpen = m_view->toolsOpen();
     m_plan.setChoice(m_view->planAgent());
+    m_boards.setAssigneeChoices(m_view->boardAssignees());
+    m_boards.keepAssignee = [this](quint64 board, const QVariantMap &choice) { if (m_view) m_view->setBoardAssignee(board, choice); };
     setTheme(m_view->theme());
     m_skillFilters = m_view->skillFilters();
     const auto f = m_view->inboxFilter();

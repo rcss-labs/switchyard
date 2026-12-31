@@ -448,6 +448,7 @@ public final class AppStore {
         aws.supported = caps.contains(Capabilities.awsInbox)
         if aws.supported { Task { await aws.load() } }
         boards.supported = caps.contains(Capabilities.jiraBoards)
+        boards.movesSupported = boards.supported && caps.contains(Capabilities.boardMoves)
         if boards.supported { Task { await boards.load() } }
         else if route == .boards { route = .inbox }
         calendar.supported = caps.contains(Capabilities.calendar)
@@ -619,6 +620,7 @@ public final class AppStore {
         bundles.changed = { [unowned self] in persist() }
         plan.changed = { [unowned self] in persist() }
         engineSwitch.changed = { [unowned self] in persist() }
+        boards.changed = { [unowned self] in persist() }
         if let saved = viewState?.load() { apply(saved) }
         itemActions.store = self
         templates.store = self
@@ -670,6 +672,7 @@ public final class AppStore {
         toolsSection = s.toolsSection.flatMap(ToolsSection.init(rawValue:)) ?? toolsSection
         bundles.restore(toTell: s.bundlesToTell ?? [], untold: s.bundlesUntold ?? [])
         engineSwitch.restore(toldEngines: s.enginesTold ?? [])
+        boards.restore(assignees: s.boardAssignees ?? [:])
         restoring = false
         if case .agent = route { routeNeedsCheck = true }
     }
@@ -698,6 +701,7 @@ public final class AppStore {
         s.toolsSection = toolsSection.rawValue
         (s.bundlesToTell, s.bundlesUntold) = bundles.owed
         s.enginesTold = engineSwitch.toldEngines
+        s.boardAssignees = boards.savedAssignees
         store.save(s)
     }
 

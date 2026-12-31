@@ -2,6 +2,7 @@
 
 mod access;
 mod book;
+mod folder;
 mod propose;
 mod run;
 mod schedule;
@@ -178,6 +179,8 @@ impl Engine {
                     handled_until: self.now(),
                     proposal: None,
                     gone: Default::default(),
+                    tool_settings: Default::default(),
+                    tool_settings_told: None,
                 }
             }
         };
@@ -186,7 +189,8 @@ impl Engine {
         to_value(&self.routine_shown(entry)?)
     }
 
-    /// Puts `routine` in the place of an approved one.
+    /// Puts `routine` in the place of an approved one. The caller writes the book after this: when
+    /// that fails, the agents have less than the book says, never more.
     fn change_routine(&self, entry: &mut Entry, routine: RoutineInput) -> Result<(), RpcError> {
         if routine.schedule != entry.routine.schedule {
             self.still_to_come(&routine.schedule)?;
@@ -197,6 +201,8 @@ impl Engine {
             // Nothing in the past runs.
             entry.handled_until = self.now();
         }
+        self.narrow_routine_access(entry.id(), &routine.connections)
+            .map_err(internal)?;
         entry.routine = routine;
         Ok(())
     }
@@ -221,6 +227,10 @@ impl Engine {
         if p.on && !entry.enabled {
             self.still_to_come(&entry.routine.schedule)?;
             entry.handled_until = self.now();
+        }
+        if !p.on {
+            // First, so that a routine is never off while an agent of it keeps the access.
+            self.end_routine_access(&p.id, None).map_err(internal)?;
         }
         entry.enabled = p.on;
         self.routines.book.put(&entry).map_err(internal)?;

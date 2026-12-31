@@ -15,9 +15,16 @@ ln -sf /opt/sy/secret-tool "$HOME/bin/secret-tool"
 # The two other programs Core asks about a key store: it is not locked, and there is no KWallet.
 printf '#!/bin/sh\necho "b false"\n' >"$HOME/bin/busctl"
 printf '#!/bin/sh\nexit 1\n' >"$HOME/bin/kwallet-query"
-# The agent: it only stays, so that its session is running.
-# shellcheck disable=SC2016 # $1 is for the fake agent.
-printf '#!/bin/sh\n[ "$1" = --version ] && { echo "2.1.300 (Claude Code)"; exit 0; }\nexec sleep infinity\n' >"$HOME/bin/fake-agent"
+# The agent: it stays, so that its session is running, and runs what the script gives it through a
+# pipe of its session, as its own child and so below its `yard run`.
+cat >"$HOME/bin/fake-agent" <<'AGENT'
+#!/bin/bash
+[ "$1" = --version ] && { echo "2.1.300 (Claude Code)"; exit 0; }
+jobs=$HOME/jobs/$SWITCHYARD_SESSION_ID
+mkdir -p "$jobs"
+[ -p "$jobs/next" ] || mkfifo "$jobs/next"
+while :; do bash "$jobs/next"; done
+AGENT
 chmod 700 "$HOME/bin/busctl" "$HOME/bin/kwallet-query" "$HOME/bin/fake-agent"
 printf '[user]\n\tname = e2e\n\temail = e2e@example.invalid\n[init]\n\tdefaultBranch = main\n' >"$HOME/.gitconfig"
 

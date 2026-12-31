@@ -2,9 +2,11 @@
 //! ticket is sent once, however often it is dropped while Core has not answered.
 
 use super::Controller;
+use crate::boards::{move_in, Moving};
 use crate::error::RpcResult;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 use switchyard_proto::*;
 
 impl Controller {
@@ -183,6 +185,74 @@ impl Controller {
                 }
             }
         });
+    }
+
+    /// `boards.move`. The card stands in the new column until the answer. Nothing is sent, and
+    /// `done` is not called, while the same ticket is on its way. With statuses to choose from,
+    /// it stays there until this is called again or `cancel_move`.
+    pub fn move_ticket(
+        &self,
+        ticket: MoveTicket,
+        done: impl FnOnce(RpcResult<TicketMoved>) + Send + 'static,
+    ) {
+        let at = (ticket.board_id, ticket.key.clone());
+        let mut on_its_way = false;
+        self.update(|s| {
+            on_its_way = s.board_moves.get(&at).is_some_and(|m| !m.asking);
+            if !on_its_way {
+                let to = ticket.to.clone();
+                s.board_moves
+                    .insert(at.clone(), Moving { to, asking: false });
+            }
+        });
+        if on_its_way {
+            return;
+        }
+        let limit = *self.inner.move_timeout.lock().unwrap();
+        let this = self.clone();
+        self.inner.client.call_within(
+            method::BOARDS_MOVE,
+            json!(ticket),
+            limit,
+            move |result: RpcResult<Value>| {
+                let result: RpcResult<TicketMoved> = result.and_then(|value| {
+                    serde_json::from_value(value)
+                        .map_err(|e| crate::RpcError::Decode(e.to_string()))
+                });
+                this.keep_move(&at, &result);
+                this.load_boards();
+                done(result);
+            },
+        );
+    }
+
+    fn keep_move(&self, at: &(u64, String), result: &RpcResult<TicketMoved>) {
+        self.update(|s| match result {
+            Ok(answer) if !answer.moved && !answer.choose.is_empty() => {
+                if let Some(moving) = s.board_moves.get_mut(at) {
+                    moving.asking = true;
+                }
+            }
+            _ => {
+                let moving = s.board_moves.remove(at);
+                let moved = result.as_ref().is_ok_and(|answer| answer.moved);
+                let view = s.boards.iter_mut().flatten().find(|b| b.id == at.0);
+                if let (true, Some(moving), Some(view)) = (moved, moving, view) {
+                    move_in(view, &at.1, &moving.to);
+                }
+            }
+        });
+    }
+
+    /// The owner chose no status: the ticket goes back.
+    pub fn cancel_move(&self, board_id: u64, key: &str) {
+        self.update(|s| {
+            s.board_moves.remove(&(board_id, key.to_string()));
+        });
+    }
+
+    pub fn set_move_timeout(&self, limit: Duration) {
+        *self.inner.move_timeout.lock().unwrap() = limit;
     }
 
     pub fn available_boards(
