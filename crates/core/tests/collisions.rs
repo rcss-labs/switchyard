@@ -69,7 +69,7 @@ async fn edited(rig: &mut Rig, ids: &[&str]) {
 }
 
 async fn cards(rig: &mut Rig, what: &str, check: impl Fn(&Value) -> bool) -> Value {
-    for _ in 0..200 {
+    for _ in 0..1200 {
         let cards = rig.ok("collisions.list", Value::Null).await;
         if check(&cards) {
             return cards;
@@ -213,7 +213,8 @@ async fn quiet_for_a_pair_and_for_a_file() {
     let quiet = |scope: &str| json!({"id": id, "scope": scope});
     let now = rig.ok("collisions.quiet", quiet("pair")).await;
     assert_eq!(now[0]["quiet"], true, "{now}");
-    assert!(rig.session(&a).await.get("collisions").is_none());
+    rig.wait_for(&a, "without the mark", |s| s.get("collisions").is_none())
+        .await;
 
     // A third agent is not one of the pair; "never for this file" covers it too.
     let (c, c_tree) = agent(&mut rig, &repo, "three").await;
@@ -230,8 +231,7 @@ async fn quiet_for_a_pair_and_for_a_file() {
     rig.stop_core().await;
     rig.start_core().await;
     edited(&mut rig, &[&a, &b, &c]).await;
-    let found = cards(&mut rig, "the card again", count(1)).await;
-    assert_eq!(found[0]["quiet"], true);
+    cards(&mut rig, "the card again, quiet", |x| x[0]["quiet"] == true).await;
     let now = rig.ok("collisions.quiet", quiet("undo")).await;
     assert_eq!(now[0]["quiet"], false, "{now}");
     let gone = json!({"id": "nothing", "scope": "undo"});

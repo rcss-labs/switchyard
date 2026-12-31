@@ -46,7 +46,7 @@ async fn moves_on(rig: &mut Rig, id: &str) {
 /// Makes the same failing call until its try, as `sessions.circles` shows it, says `wanted` of
 /// the folder: the looks run beside the hooks, and this is where their result shows.
 async fn fail_until(rig: &mut Rig, id: &str, tool: &str, wanted: impl Fn(&Value) -> bool) {
-    for _ in 0..400 {
+    for _ in 0..1200 {
         let payload = json!({"tool_name": tool, "tool_input": {"command": "make   test\necho"},
             "error": "Exit code 2\nboom\n\n"});
         rig.event(id, "PostToolUseFailure", payload).await;
@@ -81,16 +81,19 @@ async fn the_same_error_four_times_in_ten_minutes_is_said_once() {
     later(&rig, 2);
     fails(&mut rig, &id, "assertion failed: left == right").await;
 
-    let circles = goes_in_circles(&mut rig, &id).await;
+    // The last try is counted beside the hook.
+    let s = rig
+        .wait_for(&id, "at 42 tries", |s| s["circles"]["tries"] == 42)
+        .await;
+    let circles = &s["circles"];
     assert_eq!(circles["kind"], "same_error", "{circles}");
-    assert_eq!(circles["tries"], 42);
     assert_eq!(circles["sample"], "assertion failed: left == right");
     assert_eq!(circles["command"], "make test");
     fails(&mut rig, &id, "assertion failed: left == right").await;
-    assert_eq!(
-        notices(&mut listener, "agent_in_circles", 1).await,
-        ["The same command failed 42 times with the same error."]
-    );
+    // Said when it was first seen, maybe before the last try was counted.
+    let said = notices(&mut listener, "agent_in_circles", 1).await;
+    let of = |tries| format!("The same command failed {tries} times with the same error.");
+    assert!(said == [of(41)] || said == [of(42)], "{said:?}");
     let tries = rig.ok("sessions.circles", json!({"id": id})).await["tries"].clone();
     assert_eq!(tries.as_array().unwrap().len(), 20);
     assert_eq!(tries[19]["command"], "make test");

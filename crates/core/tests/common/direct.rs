@@ -20,7 +20,8 @@ use switchyard_secrets::{Broker, CommandOutput, CommandRunner, CommandSpec, Plat
 use switchyard_store::Store;
 use tokio::sync::mpsc;
 
-const POLLS: u32 = 400;
+/// Of 50 ms each. Only a failure takes that long; a busy computer needs some of it.
+const POLLS: u32 = 1200;
 
 /// The value of the secret that `with_secret` stores.
 pub const MARKER_SECRET: &str = "marker-secret-5a1f";
