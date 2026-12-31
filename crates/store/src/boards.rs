@@ -1,4 +1,5 @@
-//! Jira boards: the tickets sent from them, and the Inbox items that only a board put there.
+//! Jira boards: the tickets sent from them, the repositories the owner chose for them, and the
+//! Inbox items that only a board put there.
 
 use super::*;
 use std::collections::HashSet;
@@ -48,6 +49,23 @@ impl Store {
         self.conn()
             .execute("DELETE FROM board_sends WHERE key = ?1", [key])?;
         Ok(())
+    }
+
+    /// Notes that the owner chose this repository for a ticket of the project. A project can have
+    /// several.
+    pub fn remember_board_repo(&self, site: &str, project: &str, path: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO board_repos (site, project, path) VALUES (?1, ?2, ?3)",
+            params![site, project, path],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_board_repo(&self, site: &str, project: &str, path: &str) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM board_repos
+                   WHERE site = ?1 AND project = ?2 AND path = ?3)";
+        let conn = self.conn();
+        Ok(conn.query_row(sql, [site, project, path], |r| r.get(0))?)
     }
 
     /// Stores the item of a ticket that the Inbox does not have, and notes it so that the Inbox

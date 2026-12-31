@@ -95,6 +95,13 @@ fn login_of(settings: &Settings) -> String {
     format!("{} {}", settings.jira_base_url, settings.jira_email)
 }
 
+/// The site and the project of a ticket, as a chosen repository is kept for them.
+fn project_of(settings: &Settings, key: &str) -> Option<(String, String)> {
+    let site = settings.jira_base_url.trim().trim_end_matches('/');
+    let (project, _) = key.rsplit_once('-')?;
+    Some((site.to_lowercase(), project.to_uppercase()))
+}
+
 /// The answer for a ticket that has an agent: the app opens it.
 fn has_agent(key: &str, session: &Session) -> BoardSend {
     BoardSend {
@@ -551,7 +558,38 @@ impl Engine {
                 }
             }
         };
-        self.go_on(stored)
+        let answer = self.go_on(stored)?;
+        if let Some(path) = &p.repo_path {
+            self.remember_choice(&p.key, path);
+        }
+        Ok(answer)
+    }
+
+    /// The owner chose this repository: from now on a ticket of the project may name it.
+    fn remember_choice(&self, key: &str, path: &str) {
+        let Some((site, project)) = project_of(&self.settings(), key) else {
+            return;
+        };
+        let path = self.real_path(path);
+        if let Err(e) = self.store.remember_board_repo(&site, &project, &path) {
+            tracing::warn!("the repository chosen for a ticket cannot be remembered: {e}");
+        }
+    }
+
+    fn was_chosen_before(&self, key: &str, path: &str) -> Result<bool, RpcError> {
+        let Some((site, project)) = project_of(&self.settings(), key) else {
+            return Ok(false);
+        };
+        let path = self.real_path(path);
+        let chosen = self.store.is_board_repo(&site, &project, &path);
+        chosen.map_err(store_err)
+    }
+
+    /// One name for a folder that can be written in several ways.
+    fn real_path(&self, path: &str) -> String {
+        let path = expand_tilde(path, &self.cfg.home);
+        let real = std::fs::canonicalize(&path).unwrap_or(path);
+        real.to_string_lossy().into_owned()
     }
 
     pub(super) async fn boards_retry(&self, p: BoardKey) -> ApiResult {
@@ -638,7 +676,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Takes the owner's repository, or one that is sure; else asks and returns false.
+    /// Takes the owner's repository, or one that is sure and that the owner chose before for this
+    /// project; else asks and returns false. The text of a ticket is written by others, so it
+    /// may only pick among those.
     async fn settle_repository(&self, stored: &mut StoredSend) -> Result<bool, RpcError> {
         if stored.repo_path.is_some() {
             return Ok(true);
@@ -660,12 +700,14 @@ impl Engine {
             serde_json::from_value(suggestion).map_err(internal)?;
         let sure = suggestion.method == SuggestMethod::Link
             || suggestion.confidence == SuggestConfidence::High;
-        match suggestion.primary.as_ref().filter(|_| sure) {
-            Some(repo) => {
-                stored.repo_path = Some(repo.path.clone());
+        let named = suggestion.primary.as_ref().filter(|_| sure);
+        let named = named.map(|repo| repo.path.clone());
+        match named {
+            Some(path) if self.was_chosen_before(&stored.send.key, &path)? => {
+                stored.repo_path = Some(path);
                 Ok(true)
             }
-            None => {
+            _ => {
                 stored.send.state = SendState::NeedsYou;
                 stored.send.suggestion = Some(suggestion);
                 self.save_send(stored)?;

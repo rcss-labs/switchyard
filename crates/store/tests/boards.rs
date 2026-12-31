@@ -81,3 +81,27 @@ fn sends_and_notes_are_there_after_opening_again_also_in_a_database_without_them
     let store = Store::open(&path).unwrap();
     assert!(store.board_sends().unwrap().is_empty());
 }
+
+#[test]
+fn the_repositories_chosen_for_a_project_are_kept_for_its_site() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("switchyard.db");
+    let version = Store::open(&path).unwrap().schema_version().unwrap();
+    // A database of an earlier version has no such table, and that version still opens this one.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("DROP TABLE board_repos;").unwrap();
+    drop(conn);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), version);
+
+    for repo in ["/one", "/two", "/one"] {
+        store.remember_board_repo("a", "FIX", repo).unwrap();
+    }
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let chosen = |site, project, repo| store.is_board_repo(site, project, repo).unwrap();
+    assert!(chosen("a", "FIX", "/one") && chosen("a", "FIX", "/two"));
+    assert!(!chosen("a", "FIX", "/three"));
+    assert!(!chosen("a", "OPS", "/one"));
+    assert!(!chosen("b", "FIX", "/one"));
+}

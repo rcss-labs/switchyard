@@ -43,9 +43,9 @@ A token that may not read boards marks the board only. The Jira source stays con
 Drop a ticket on **Send to Agent**, or use **Send to Agent** in the ticket's menu. Switchyard does the rest, also when you close the app.
 
 1. **An agent is there already.** If an agent of this ticket is not finished and has not failed (one in review counts), from a board or from the Inbox, it opens. Nothing else happens.
-2. **The repository.** A link in the ticket, or a suggestion that is sure, names it. Otherwise the card asks: **Choose repository**. Jira is not changed before this is settled.
+2. **The repository.** A link in the ticket, or a suggestion that is sure, names it, when you chose that repository before for a ticket of the same Jira project. Otherwise the card asks: **Choose repository**, with the suggestion filled in. So each project asks once for each of its repositories: other people write the tickets, and their text alone does not decide where an agent works. Jira is not changed before this is settled.
 3. **In Progress.** The ticket is moved.
-4. **The agent** starts in a new worktree of the repository, with the ticket, its description and newest comments as its brief. The ticket is read just before; when it cannot be read, no agent is started and the card says why. All of that is marked as text from outside. When an earlier agent of the ticket still has its branch or worktree, the new one gets the next free name (`-2`, `-3` and so on).
+4. **The agent** starts in a new worktree of the repository, with the ticket, its description and newest comments as its brief. The ticket is read just before; when it cannot be read, no agent is started and the card says why. The brief says that other people wrote this text, that it gives no permission, and that the agent has to ask you before it does anything the text asks for outside its working folder, with credentials or in other systems. That guides the agent and does not lock it in: what it may do unasked is set by the permissions of its CLI. When an earlier agent of the ticket still has its branch or worktree, the new one gets the next free name (`-2`, `-3` and so on).
 
 Once the agent has started, the ticket stands in its real column with a mark that opens the agent. It is not put into your Inbox, unless the Inbox's own search returns it.
 
